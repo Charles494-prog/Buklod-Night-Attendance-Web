@@ -48,3 +48,7 @@ npm run smoke   # runs the API against a throwaway local file:test.db
 - Photo URLs are only passed through if they are `https://*.public.blob.vercel-storage.com/` (Vercel Blob), matching the CSP `img-src`/`connect-src`. Downloads fetch the image and save it as `Husband-Wife.<ext>` with a sanitized name; this needs the Blob store to allow cross-origin GET (public Vercel Blob URLs do).
 - Queries are parameterized; `%` and `_` in searches are escaped.
 - Security headers (CSP without inline scripts, `frame-ancestors 'none'`, nosniff, Referrer-Policy, HSTS) are set in `vercel.json`.
+
+## Removing a record
+
+Each couple has a remove button (bin icon) with a confirmation. It permanently deletes their RSVP from Turso. To also delete their wedding picture automatically, connect the RSVP project's **Blob** store to this project too (Vercel → this project → Storage → connect `wedding-photos`), which adds `BLOB_READ_WRITE_TOKEN`. Without it, the record is removed and staff are told to delete the picture in Vercel → Storage → Blob. Every removal is logged (Vercel → Logs).

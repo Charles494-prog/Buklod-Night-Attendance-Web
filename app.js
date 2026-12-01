@@ -64,6 +64,8 @@ function render() {
   list.replaceChildren(...guests.map(renderGuest));
 }
 
+const TRASH_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+
 function renderGuest(g) {
   const li = document.createElement('li');
   li.className = 'guest' + (g.present_at ? ' is-present' : '');
@@ -93,6 +95,12 @@ function renderGuest(g) {
     btn.addEventListener('click', () => mark(g, true, btn));
     actions.append(btn);
   }
+  const rm = button('', 'btn btn-icon btn-remove');
+  rm.innerHTML = TRASH_SVG;
+  rm.setAttribute('aria-label', `Remove the RSVP of Mr. ${g.husband} and Mrs. ${g.wife}`);
+  rm.title = 'Remove record';
+  rm.addEventListener('click', () => confirmRemove(g));
+  actions.append(rm);
   if (g.photo_url) li.append(thumb(g));
   li.append(info, actions);
   return li;
@@ -234,15 +242,41 @@ function button(text, cls) {
   return b;
 }
 
-function confirmUndo(g) {
+function ask(text, yes, no, onYes) {
   const dlg = $('confirm');
-  $('confirm-text').textContent = `Undo check-in for Mr. ${g.husband} & Mrs. ${g.wife}?`;
+  $('confirm-text').textContent = text;
+  $('confirm-yes').textContent = yes;
+  $('confirm-no').textContent = no;
   dlg.returnValue = '';
   dlg.addEventListener('close', function onClose() {
     dlg.removeEventListener('close', onClose);
-    if (dlg.returnValue === 'ok') mark(g, false);
+    if (dlg.returnValue === 'ok') onYes();
   });
   dlg.showModal();
+}
+
+function confirmUndo(g) {
+  ask(`Undo check-in for Mr. ${g.husband} & Mrs. ${g.wife}?`, 'Undo check-in', 'Keep present', () => mark(g, false));
+}
+
+function confirmRemove(g) {
+  ask(`Permanently remove the RSVP of Mr. ${g.husband} & Mrs. ${g.wife} (${rsvpNo(g.id)})${g.photo_url ? ' and their wedding picture' : ''}? This cannot be undone.`,
+    'Remove record', 'Cancel', () => removeRecord(g));
+}
+
+async function removeRecord(g) {
+  setStatus('Removing…');
+  try {
+    const data = await api('/api/remove', { method: 'POST', body: JSON.stringify({ id: g.id }) });
+    setTotals(data.totals);
+    setStatus(data.hadPhoto && !data.photoRemoved
+      ? 'Record removed. The picture could not be deleted automatically; delete it in Vercel → Storage → Blob.'
+      : 'Record removed.');
+    search();
+  } catch (e) {
+    if (e instanceof AuthError) return toLogin();
+    setStatus(`Could not remove: ${e.message}`, true);
+  }
 }
 
 async function mark(g, present, btn) {
@@ -354,3 +388,25 @@ document.addEventListener('DOMContentLoaded', async () => {
     else { show('boot'); $('boot').textContent = e.message; $('boot').classList.add('is-error'); }
   }
 });
+
+// ---------- live RSVP countdown (reminder only; RSVPs stay open) ----------
+const RSVP_DEADLINE = Date.parse('2026-12-02T21:00:00+08:00'); // Wednesday 9:00 PM, Manila
+function tickCountdown() {
+  const box = $('countdown');
+  if (!box) return;
+  const diff = RSVP_DEADLINE - Date.now(), ended = diff <= 0;
+  let t = Math.floor(Math.abs(diff) / 1000);
+  const d = Math.floor(t / 86400); t -= d * 86400;
+  const h = Math.floor(t / 3600); t -= h * 3600;
+  const m = Math.floor(t / 60), sec = t - m * 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  $('cd-d').textContent = d; $('cd-h').textContent = pad(h); $('cd-m').textContent = pad(m); $('cd-s').textContent = pad(sec);
+  $('cd-label').textContent = ended ? 'Registration period ended' : 'Registration ends in';
+  $('cd-note').textContent = ended
+    ? 'Ended Wednesday, December 2, 2026 at 9:00 PM. The time above is how long ago. Late registrations are still accepted.'
+    : 'RSVP reminder: Wednesday, December 2, 2026 at 9:00 PM. Late registrations are still accepted.';
+  box.classList.toggle('ended', ended);
+  box.classList.toggle('soon', !ended && diff < 3 * 3600 * 1000);
+}
+tickCountdown();
+setInterval(tickCountdown, 1000);

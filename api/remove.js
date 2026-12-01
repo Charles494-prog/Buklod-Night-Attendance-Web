@@ -1,0 +1,21 @@
+// Permanently removes a couple's RSVP (and their wedding picture, if this project has Blob access).
+import { handle, requireMethod, requireAuth, readJson, ensureSchema, db, totals, send, HttpError } from './_lib.js';
+
+export default handle(async (req, res) => {
+  requireMethod(req, 'POST');
+  requireAuth(req);
+  const { id } = (await readJson(req)) || {};
+  if (!Number.isSafeInteger(id) || id < 1) throw new HttpError(400, 'Invalid guest id.');
+  await ensureSchema();
+  const r = await db().execute({ sql: 'DELETE FROM rsvps WHERE id = ? RETURNING photo_url', args: [id] });
+  if (!r.rows.length) throw new HttpError(404, 'Couple not found.');
+
+  let photoRemoved = false;
+  const url = r.rows[0].photo_url;
+  if (url && process.env.BLOB_READ_WRITE_TOKEN) {
+    try { const { del } = await import('@vercel/blob'); await del(String(url)); photoRemoved = true; }
+    catch (e) { console.error(JSON.stringify({ at: 'api/remove', error: 'photo delete failed', message: e.message })); }
+  }
+  console.log(JSON.stringify({ at: 'api/remove', id, photoRemoved })); // audit trail in Vercel logs
+  send(res, 200, { ok: true, photoRemoved, hadPhoto: Boolean(url), totals: await totals() });
+});

@@ -16,6 +16,7 @@
 <body>
   <main class="frame">
     <header class="brand">
+      <p class="one" id="weAreOne" aria-label="we are one"><span>we</span><span class="heart"><svg viewBox="0 0 24 22" aria-hidden="true"><path d="M12 21C6 16.6 1.5 12.6 1.5 7.4A5.4 5.4 0 0 1 12 4.6a5.4 5.4 0 0 1 10.5 2.8c0 5.2-4.5 9.2-10.5 13.6z"/></svg><b>are</b></span><span>one</span></p>
       <h1 class="title">Buklod Night</h1>
       <p class="subtitle">Attendance</p>
     </header>
@@ -32,6 +33,16 @@
     </section>
 
     <section id="app" hidden>
+      <section class="countdown" id="countdown" aria-label="RSVP deadline">
+        <p class="cd-label" id="cd-label">Registration ends in</p>
+        <div class="cd-clock" role="timer" aria-live="off">
+          <div><strong id="cd-d">0</strong><span>days</span></div>
+          <div><strong id="cd-h">00</strong><span>hours</span></div>
+          <div><strong id="cd-m">00</strong><span>minutes</span></div>
+          <div><strong id="cd-s">00</strong><span>seconds</span></div>
+        </div>
+        <p class="cd-note" id="cd-note">RSVP reminder: Wednesday, December 2, 2026 at 9:00 PM. Late registrations are still accepted.</p>
+      </section>
       <nav class="tabs" aria-label="Sections">
         <button type="button" class="tab" id="tab-checkin" aria-current="page">
           <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path d="m5 12.5 4 4 10-10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -87,8 +98,8 @@
     <form method="dialog">
       <p id="confirm-text" class="confirm-text"></p>
       <div class="dialog-actions">
-        <button value="cancel" class="btn btn-ghost">Keep present</button>
-        <button value="ok" class="btn btn-gold">Undo check-in</button>
+        <button value="cancel" class="btn btn-ghost" id="confirm-no">Keep present</button>
+        <button value="ok" class="btn btn-gold" id="confirm-yes">Undo check-in</button>
       </div>
     </form>
   </dialog>

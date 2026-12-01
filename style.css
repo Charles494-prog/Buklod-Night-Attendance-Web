@@ -89,3 +89,22 @@ body {
 #download-all { font-size: 17px; }
 
 .guest-no{display:inline-block;margin-left:.4rem;font-size:.9em;color:var(--gold, #d8b25a);letter-spacing:.05em;font-variant-numeric:tabular-nums}
+
+.one{display:flex;align-items:center;justify-content:center;gap:.5em;margin:0;font-family:"Cormorant Garamond",Georgia,serif;font-size:1.15rem;letter-spacing:.2em;color:#e6c97f}
+.one .heart{position:relative;display:inline-grid;place-items:center;width:3.3em;height:3em}
+.one .heart svg{position:absolute;inset:0;width:100%;height:100%;fill:rgba(216,178,90,.12);stroke:#d8b25a;stroke-width:1.1}
+.one .heart b{position:relative;font-weight:600;font-size:.85em;letter-spacing:.08em;color:#f0d28a;margin-top:-.25em}
+
+.btn-icon.btn-remove{min-width:44px;min-height:44px;padding:0 .6rem;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:1px solid rgba(255,140,140,.35);color:#ffb3b3}
+.btn-icon.btn-remove:hover,.btn-icon.btn-remove:focus-visible{border-color:#ff9c9c;color:#ffd0d0}
+
+/* live RSVP countdown */
+.countdown{text-align:center;margin:.4rem 0 1.4rem;padding:1.2rem .8rem 1rem;border:1px solid rgba(216,178,90,.45);outline:1px solid rgba(216,178,90,.18);outline-offset:5px;background:rgba(13,4,7,.45)}
+.cd-label{margin:0 0 .6rem;font-size:.95rem;letter-spacing:.28em;text-transform:uppercase;color:#c9bba0}
+.cd-clock{display:flex;justify-content:center;gap:clamp(.6rem,3vw,1.6rem)}
+.cd-clock div{display:grid;min-width:3.6rem}
+.cd-clock strong{font-size:clamp(2.6rem,11vw,4.6rem);line-height:1;font-weight:600;color:#f0d28a;font-variant-numeric:tabular-nums;text-shadow:0 0 18px rgba(240,210,138,.35)}
+.cd-clock span{margin-top:.3rem;font-size:.85rem;letter-spacing:.18em;text-transform:uppercase;color:#c9bba0}
+.cd-note{margin:.8rem 0 0;font-size:.95rem;font-style:italic;color:#c9bba0}
+.countdown.ended .cd-clock strong{color:#c9bba0;text-shadow:none}
+.countdown.soon .cd-clock strong{color:#ffd28a}

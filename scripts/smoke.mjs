@@ -14,7 +14,7 @@ process.env.STAFF_PIN = '2468';
 process.env.SESSION_SECRET = 'smoke-test-secret-0123456789abcdef';
 
 const routes = {};
-for (const name of ['login', 'logout', 'guests', 'present', 'photos']) {
+for (const name of ['login', 'logout', 'guests', 'present', 'photos', 'remove']) {
   routes['/api/' + name] = (await import(path.join(root, 'api', name + '.js'))).default;
 }
 const { db, ensureSchema } = await import(path.join(root, 'api', '_lib.js'));
@@ -123,6 +123,22 @@ try {
     assert.equal(r.status, 400, JSON.stringify(body));
   }
   ok('bad id / bad present -> 400');
+
+  r = await call('/api/remove', { method: 'POST', body: { id: juan } });
+  assert.equal(r.status, 401); ok('remove without login -> 401');
+  r = await call('/api/remove', { method: 'POST', cookie, body: { id: 'x' } });
+  assert.equal(r.status, 400); ok('remove bad id -> 400');
+  {
+    const extra = await db().execute({ sql: "INSERT INTO rsvps (husband, wife, search) VALUES ('Del', 'Me', 'del me') RETURNING id" });
+    const delId = Number(extra.rows[0].id);
+    r = await call('/api/remove', { method: 'POST', cookie, body: { id: delId } });
+    d = await r.json();
+    assert.equal(r.status, 200); assert.equal(d.ok, true);
+    assert.equal((await db().execute({ sql: 'SELECT COUNT(*) AS n FROM rsvps WHERE id = ?', args: [delId] })).rows[0].n, 0);
+    r = await call('/api/remove', { method: 'POST', cookie, body: { id: delId } });
+    assert.equal(r.status, 404);
+    ok('remove deletes the row; removing again -> 404');
+  }
 
   r = await call('/api/present', { method: 'POST', cookie, body: { id: 99999, present: true } });
   assert.equal(r.status, 404); ok('unknown id -> 404');
