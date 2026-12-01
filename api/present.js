@@ -16,7 +16,7 @@ export default handle(async (req, res) => {
   if (!r.rows.length) throw new HttpError(404, 'Couple not found.');
   const g = r.rows[0];
   send(res, 200, {
-    guest: { id: Number(g.id), husband: g.husband, wife: g.wife, present_at: g.present_at ?? null, photo_url: safePhoto(g.photo_url), has_photo: Boolean(safePhoto(g.photo_url)) },
+    guest: { id: Number(g.id), husband: g.husband, wife: g.wife, present_at: g.present_at ?? null, photo_url: safePhoto(g.photo_url, g.id), has_photo: Boolean(safePhoto(g.photo_url, g.id)) },
     totals: await totals(),
   });
 });

@@ -388,25 +388,3 @@ document.addEventListener('DOMContentLoaded', async () => {
     else { show('boot'); $('boot').textContent = e.message; $('boot').classList.add('is-error'); }
   }
 });
-
-// ---------- live RSVP countdown (reminder only; RSVPs stay open) ----------
-const RSVP_DEADLINE = Date.parse('2026-12-02T21:00:00+08:00'); // Wednesday 9:00 PM, Manila
-function tickCountdown() {
-  const box = $('countdown');
-  if (!box) return;
-  const diff = RSVP_DEADLINE - Date.now(), ended = diff <= 0;
-  let t = Math.floor(Math.abs(diff) / 1000);
-  const d = Math.floor(t / 86400); t -= d * 86400;
-  const h = Math.floor(t / 3600); t -= h * 3600;
-  const m = Math.floor(t / 60), sec = t - m * 60;
-  const pad = (n) => String(n).padStart(2, '0');
-  $('cd-d').textContent = d; $('cd-h').textContent = pad(h); $('cd-m').textContent = pad(m); $('cd-s').textContent = pad(sec);
-  $('cd-label').textContent = ended ? 'Registration period ended' : 'Registration ends in';
-  $('cd-note').textContent = ended
-    ? 'Ended Wednesday, December 2, 2026 at 9:00 PM. The time above is how long ago. Late registrations are still accepted.'
-    : 'RSVP reminder: Wednesday, December 2, 2026 at 9:00 PM. Late registrations are still accepted.';
-  box.classList.toggle('ended', ended);
-  box.classList.toggle('soon', !ended && diff < 3 * 3600 * 1000);
-}
-tickCountdown();
-setInterval(tickCountdown, 1000);

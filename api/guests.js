@@ -27,8 +27,8 @@ export default handle(async (req, res) => {
     husband: g.husband,
     wife: g.wife,
     present_at: g.present_at ?? null,
-    photo_url: safePhoto(g.photo_url),
-    has_photo: Boolean(safePhoto(g.photo_url)),
+    photo_url: safePhoto(g.photo_url, g.id),
+    has_photo: Boolean(safePhoto(g.photo_url, g.id)),
   }));
   send(res, 200, { guests, totals: await totals() });
 });

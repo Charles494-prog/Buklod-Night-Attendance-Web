@@ -108,3 +108,11 @@ body {
 .cd-note{margin:.8rem 0 0;font-size:.95rem;font-style:italic;color:#c9bba0}
 .countdown.ended .cd-clock strong{color:#c9bba0;text-shadow:none}
 .countdown.soon .cd-clock strong{color:#ffd28a}
+
+/* we are one: logo colours, gilded */
+.one>span:first-child{color:#6cc07a!important;text-shadow:0 0 12px rgba(108,192,122,.35)}
+.one>span:last-child{color:#ef5b5b!important;text-shadow:0 0 12px rgba(239,91,91,.35)}
+.one .heart svg{fill:none!important;stroke:none!important;filter:drop-shadow(0 2px 6px rgba(200,32,46,.5))}
+.one .heart b{color:#fff7e6!important;text-shadow:0 1px 2px rgba(80,0,10,.7)}
+svg.rings.rh{width:auto!important;height:64px!important;stroke:none!important;filter:drop-shadow(0 3px 8px rgba(0,0,0,.5)) drop-shadow(0 0 10px rgba(232,194,100,.25))}
+svg.rings.rh circle{stroke:none}

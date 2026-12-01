@@ -12,7 +12,8 @@ export default handle(async (req, res) => {
 
   let photoRemoved = false;
   const url = r.rows[0].photo_url;
-  if (url && process.env.BLOB_READ_WRITE_TOKEN) {
+  if (url === 'db') { await db().execute({ sql: 'DELETE FROM rsvp_photos WHERE rsvp_id = ?', args: [id] }); photoRemoved = true; }
+  if (url && url !== 'db' && process.env.BLOB_READ_WRITE_TOKEN) {
     try { const { del } = await import('@vercel/blob'); await del(String(url)); photoRemoved = true; }
     catch (e) { console.error(JSON.stringify({ at: 'api/remove', error: 'photo delete failed', message: e.message })); }
   }

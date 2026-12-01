@@ -12,6 +12,7 @@ const SCHEMA = [
   present_at TEXT
 )`,
   `CREATE INDEX IF NOT EXISTS rsvps_search ON rsvps(search)`,
+  'CREATE TABLE IF NOT EXISTS rsvp_photos (rsvp_id INTEGER PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL)',
 ];
 
 export const COOKIE = 'bn_staff';
@@ -156,7 +157,8 @@ export function handle(fn) {
 
 const PHOTO_RE = /^https:\/\/[a-z0-9-]+\.public\.blob\.vercel-storage\.com\//i;
 /** Only pass through Vercel Blob https URLs (matches the CSP); anything else is treated as no photo. */
-export function safePhoto(url) {
+export function safePhoto(url, id) {
+  if (url === 'db') return `/api/photo?id=${Number(id)}`; // picture stored in rsvp_photos
   return typeof url === 'string' && PHOTO_RE.test(url) ? url : null;
 }
 
