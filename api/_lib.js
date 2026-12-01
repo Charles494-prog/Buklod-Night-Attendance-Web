@@ -12,6 +12,7 @@ const SCHEMA = [
   present_at TEXT
 )`,
   `CREATE INDEX IF NOT EXISTS rsvps_search ON rsvps(search)`,
+  'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS rsvp_photos (rsvp_id INTEGER PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL)',
 ];
 
@@ -48,10 +49,13 @@ export async function ensureSchema() {
   if (!schemaReady) {
     schemaReady = (async () => {
       await db().batch(SCHEMA, 'write');
-      try {
-        await db().execute('ALTER TABLE rsvps ADD COLUMN consent_at TEXT');
-      } catch (e) {
-        if (!/duplicate column/i.test(String(e?.message))) throw e;
+      // columns added later; "duplicate column" just means they already exist
+      for (const col of ['consent_at', 'photo_received_at']) {
+        try {
+          await db().execute(`ALTER TABLE rsvps ADD COLUMN ${col} TEXT`);
+        } catch (e) {
+          if (!/duplicate column/i.test(String(e?.message))) throw e;
+        }
       }
     })().catch((e) => {
       schemaReady = undefined;
@@ -162,9 +166,27 @@ export function safePhoto(url, id) {
   return typeof url === 'string' && PHOTO_RE.test(url) ? url : null;
 }
 
+/** Columns every guest-returning endpoint selects, and how a row becomes JSON. */
+export const GUEST_COLS = 'id, husband, wife, present_at, photo_url, photo_received_at';
+export function guestJson(g) {
+  const photo = safePhoto(g.photo_url, g.id);
+  return {
+    id: Number(g.id), husband: g.husband, wife: g.wife, present_at: g.present_at ?? null,
+    photo_url: photo, has_photo: Boolean(photo),
+    // received = staff marked it, or the couple uploaded one through the RSVP page
+    photo_received: Boolean(g.photo_received_at || photo),
+    photo_received_at: g.photo_received_at ?? null,
+  };
+}
+
+export async function getSetting(key, fallback) {
+  const r = await db().execute({ sql: 'SELECT value FROM settings WHERE key = ?', args: [key] });
+  return r.rows.length ? JSON.parse(String(r.rows[0].value)) : fallback;
+}
+
 export async function totals() {
   const r = await db().execute(
-    'SELECT COUNT(*) AS registered, COUNT(present_at) AS present FROM rsvps'
+    "SELECT COUNT(*) AS registered, COUNT(present_at) AS present, SUM(CASE WHEN photo_received_at IS NOT NULL OR (photo_url IS NOT NULL AND photo_url <> '') THEN 1 ELSE 0 END) AS pictures FROM rsvps"
   );
-  return { registered: Number(r.rows[0].registered), present: Number(r.rows[0].present) };
+  return { registered: Number(r.rows[0].registered), present: Number(r.rows[0].present), pictures: Number(r.rows[0].pictures || 0) };
 }

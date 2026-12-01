@@ -52,6 +52,7 @@ function setTotals(t) {
   if (!t) return;
   $('present-count').textContent = t.present;
   $('registered-count').textContent = t.registered;
+  if (t.pictures !== undefined) $('pictures-count').textContent = t.pictures;
 }
 
 function setStatus(text, isError = false) {
@@ -66,44 +67,101 @@ function render() {
 
 const TRASH_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 
+const PIC_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg>';
+const TICK_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+
+function chip(cls, html) {
+  const c = document.createElement('span');
+  c.className = 'chip ' + cls;
+  c.innerHTML = html;
+  return c;
+}
+
+function initials(g) {
+  const i = (s) => (String(s).trim()[0] || '').toUpperCase();
+  return i(g.husband) + i(g.wife);
+}
+
 function renderGuest(g) {
   const li = document.createElement('li');
   li.className = 'guest' + (g.present_at ? ' is-present' : '');
-  const info = document.createElement('div');
-  info.className = 'guest-name';
-  info.textContent = coupleName(g);
+
+  // avatar: their picture, or a monogram
+  let av;
+  if (g.photo_url) av = thumb(g);
+  else { av = document.createElement('div'); av.className = 'avatar'; av.textContent = initials(g); av.setAttribute('aria-hidden', 'true'); }
+
+  const body = document.createElement('div');
+  body.className = 'guest-body';
+  const top = document.createElement('div');
+  top.className = 'guest-top';
   const no = document.createElement('span');
   no.className = 'guest-no';
   no.textContent = rsvpNo(g.id);
-  info.append(' ', no);
+  top.append(no);
+  const name = document.createElement('div');
+  name.className = 'guest-name';
+  const h = document.createElement('span'); h.textContent = `Mr. ${g.husband}`;
+  const w = document.createElement('span'); w.textContent = `Mrs. ${g.wife}`;
+  name.append(h, w);
+  const chips = document.createElement('div');
+  chips.className = 'chips';
+  chips.append(g.present_at
+    ? chip('chip-ok', `${TICK_SVG}Checked in ${fmtTime(g.present_at)}`)
+    : chip('chip-muted', 'Not checked in'));
+  chips.append(g.photo_received
+    ? chip('chip-ok', `${PIC_SVG}Picture received`)
+    : chip('chip-warn', `${PIC_SVG}No picture yet`));
+  body.append(top, name, chips);
 
   const actions = document.createElement('div');
   actions.className = 'guest-actions';
   if (g.present_at) {
-    const meta = document.createElement('div');
-    meta.className = 'guest-meta';
-    meta.innerHTML = CHECK_SVG;
-    meta.append(document.createTextNode(`Present ${fmtTime(g.present_at)}`));
-    info.append(meta);
-    const undo = button('Undo', 'btn btn-ghost');
+    const undo = button('Undo', 'btn btn-ghost btn-main');
     undo.setAttribute('aria-label', `Undo check-in for Mr. ${g.husband} and Mrs. ${g.wife}`);
     undo.addEventListener('click', () => confirmUndo(g));
     actions.append(undo);
   } else {
-    const btn = button('Present', 'btn btn-gold');
-    btn.setAttribute('aria-label', `Mark Mr. ${g.husband} and Mrs. ${g.wife} present`);
+    const btn = button('Check in', 'btn btn-gold btn-main');
+    btn.setAttribute('aria-label', `Check in Mr. ${g.husband} and Mrs. ${g.wife}`);
     btn.addEventListener('click', () => mark(g, true, btn));
     actions.append(btn);
   }
+  const row = document.createElement('div');
+  row.className = 'guest-tools';
+  const pic = button('', 'btn btn-icon btn-pic' + (g.photo_received ? ' on' : ''));
+  pic.innerHTML = PIC_SVG;
+  const uploaded = g.has_photo && !g.photo_received_at;
+  pic.title = g.photo_received ? (uploaded ? 'Picture uploaded by the couple' : 'Picture received – tap to undo') : 'Mark picture as received';
+  pic.setAttribute('aria-label', `${pic.title}: Mr. ${g.husband} and Mrs. ${g.wife}`);
+  pic.setAttribute('aria-pressed', String(g.photo_received));
+  if (uploaded) pic.disabled = true;
+  pic.addEventListener('click', () => setPicture(g, g.photo_received ? 'unreceived' : 'received', pic));
   const rm = button('', 'btn btn-icon btn-remove');
   rm.innerHTML = TRASH_SVG;
   rm.setAttribute('aria-label', `Remove the RSVP of Mr. ${g.husband} and Mrs. ${g.wife}`);
   rm.title = 'Remove record';
   rm.addEventListener('click', () => confirmRemove(g));
-  actions.append(rm);
-  if (g.photo_url) li.append(thumb(g));
-  li.append(info, actions);
+  row.append(pic, rm);
+  actions.append(row);
+  li.append(av, body, actions);
   return li;
+}
+
+async function setPicture(g, action, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api('/api/picture', { method: 'POST', body: JSON.stringify({ id: g.id, action }) });
+    Object.assign(g, data.guest);
+    setTotals(data.totals);
+    setStatus(action === 'received' ? `Picture marked as received for ${coupleName(g)}.` : action === 'unreceived' ? `Picture mark removed for ${coupleName(g)}.` : '');
+    render();
+    return data;
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    if (e instanceof AuthError) return toLogin();
+    setStatus(`Could not save: ${e.message}`, true);
+  }
 }
 
 function coupleName(g) {
@@ -186,7 +244,7 @@ function renderPhotos() {
     btn.addEventListener('click', async () => {
       btn.disabled = true;
       btn.textContent = 'Downloading…';
-      try { await downloadPhoto(p); setPhotoStatus(''); }
+      try { await downloadPhoto(p); await afterSaved(p); }
       catch (e) { setPhotoStatus(`${coupleName(p)}: ${e.message}`, true); }
       finally { btn.disabled = false; btn.textContent = 'Download'; }
     });
@@ -195,13 +253,25 @@ function renderPhotos() {
   }));
 }
 
-async function loadPhotos() {
-  setPhotoStatus('Loading photos…');
+let autoDelete = false;
+async function afterSaved(p, quiet) {
+  const data = await api('/api/picture', { method: 'POST', body: JSON.stringify({ id: p.id, action: 'saved' }) });
+  setTotals(data.totals);
+  if (quiet) return;
+  if (data.deleted) {
+    photos = photos.filter((x) => x.id !== p.id);
+    renderPhotos();
+    setPhotoStatus(`${coupleName(p)}: saved, and removed from the database. They stay marked as picture received.`);
+  } else setPhotoStatus(`${coupleName(p)}: saved.`);
+}
+
+async function loadPhotos(keepStatus) {
+  if (!keepStatus) setPhotoStatus('Loading photos…');
   try {
     const data = await api('/api/photos');
     photos = data.photos;
     renderPhotos();
-    setPhotoStatus(photos.length ? '' : 'No couple has uploaded a photo yet.');
+    if (!keepStatus) setPhotoStatus(photos.length ? '' : 'No pictures waiting in the database.');
   } catch (e) {
     if (e instanceof AuthError) return toLogin();
     setPhotoStatus(e.message, true);
@@ -216,22 +286,53 @@ async function downloadAll() {
   let failed = 0;
   for (let i = 0; i < photos.length; i++) {
     setPhotoStatus(`Downloading ${i + 1} of ${photos.length}…`);
-    try { await downloadPhoto(photos[i]); } catch { failed++; }
+    try { await downloadPhoto(photos[i]); await afterSaved(photos[i], true); } catch { failed++; }
     await new Promise((r) => setTimeout(r, 400)); // let the browser handle each save
   }
   downloading = false;
   btn.disabled = false;
+  if (autoDelete) await loadPhotos(true);
   setPhotoStatus(failed ? `Done. ${failed} of ${photos.length} could not be downloaded.` : `Done. ${photos.length} photos downloaded.`, failed > 0);
+}
+
+async function loadSettings() {
+  $('settings-status').textContent = '';
+  try {
+    const d = await api('/api/settings');
+    autoDelete = d.autoDelete;
+    $('auto-delete').checked = d.autoDelete;
+    const mb = (d.stored.bytes / 1048576).toFixed(1);
+    $('storage-info').textContent = `${d.stored.count} ${d.stored.count === 1 ? 'picture' : 'pictures'} stored in the database (${mb} MB).`;
+  } catch (e) {
+    if (e instanceof AuthError) return toLogin();
+    $('settings-status').textContent = e.message;
+  }
+}
+
+async function saveAutoDelete() {
+  const box = $('auto-delete');
+  box.disabled = true;
+  try {
+    const d = await api('/api/settings', { method: 'POST', body: JSON.stringify({ autoDelete: box.checked }) });
+    autoDelete = d.autoDelete;
+    $('settings-status').textContent = d.autoDelete ? 'Saved. Pictures will be removed from the database after they are downloaded.' : 'Saved. Pictures stay in the database after download.';
+  } catch (e) {
+    box.checked = !box.checked;
+    if (e instanceof AuthError) return toLogin();
+    $('settings-status').textContent = `Could not save: ${e.message}`;
+  } finally { box.disabled = false; }
 }
 
 function showTab(name) {
   $('view-checkin').hidden = name !== 'checkin';
   $('view-photos').hidden = name !== 'photos';
-  for (const t of ['checkin', 'photos']) {
+  $('view-settings').hidden = name !== 'settings';
+  for (const t of ['checkin', 'photos', 'settings']) {
     const el = $('tab-' + t);
     if (t === name) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
   }
-  if (name === 'photos') loadPhotos();
+  if (name === 'photos') { loadPhotos(); loadSettings(); }
+  if (name === 'settings') loadSettings();
 }
 
 function button(text, cls) {
@@ -270,7 +371,7 @@ async function removeRecord(g) {
     const data = await api('/api/remove', { method: 'POST', body: JSON.stringify({ id: g.id }) });
     setTotals(data.totals);
     setStatus(data.hadPhoto && !data.photoRemoved
-      ? 'Record removed. The picture could not be deleted automatically; delete it in Vercel → Storage → Blob.'
+      ? 'Record removed. The old picture link could not be deleted automatically.'
       : 'Record removed.');
     search();
   } catch (e) {
@@ -365,6 +466,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   $('tab-checkin').addEventListener('click', () => showTab('checkin'));
   $('tab-photos').addEventListener('click', () => showTab('photos'));
+  $('tab-settings').addEventListener('click', () => showTab('settings'));
+  $('auto-delete').addEventListener('change', saveAutoDelete);
   $('download-all').addEventListener('click', downloadAll);
   $('viewer').addEventListener('close', () => { $('viewer-img').removeAttribute('src'); });
 

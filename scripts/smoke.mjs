@@ -14,7 +14,7 @@ process.env.STAFF_PIN = '2468';
 process.env.SESSION_SECRET = 'smoke-test-secret-0123456789abcdef';
 
 const routes = {};
-for (const name of ['login', 'logout', 'guests', 'present', 'photos', 'remove']) {
+for (const name of ['login', 'logout', 'guests', 'present', 'photos', 'remove', 'picture', 'settings', 'photo']) {
   routes['/api/' + name] = (await import(path.join(root, 'api', name + '.js'))).default;
 }
 const { db, ensureSchema } = await import(path.join(root, 'api', '_lib.js'));
@@ -75,13 +75,13 @@ try {
   ], 'write');
 
   const cols = (await db().execute('PRAGMA table_info(rsvps)')).rows.map((c) => c.name);
-  assert.deepEqual(cols, ['id', 'husband', 'wife', 'search', 'photo_url', 'created_at', 'present_at', 'consent_at']);
+  assert.deepEqual(cols, ['id', 'husband', 'wife', 'search', 'photo_url', 'created_at', 'present_at', 'consent_at', 'photo_received_at']);
   await db().execute('ALTER TABLE rsvps ADD COLUMN consent_at TEXT').then(() => assert.fail('expected duplicate'), (e) => assert.match(e.message, /duplicate column/i));
   ok('schema has consent_at; duplicate-column error is what ensureSchema ignores');
 
   r = await call('/api/guests?q=', { cookie });
   let d = await r.json();
-  assert.equal(r.status, 200); assert.equal(d.guests.length, 2); assert.deepEqual(d.totals, { registered: 2, present: 0 });
+  assert.equal(r.status, 200); assert.equal(d.guests.length, 2); assert.deepEqual(d.totals, { registered: 2, present: 0, pictures: 1 });
   ok('empty q -> recent list + totals');
 
   r = await call('/api/guests?q=' + encodeURIComponent('  MARIA '), { cookie });
@@ -123,6 +123,36 @@ try {
     assert.equal(r.status, 400, JSON.stringify(body));
   }
   ok('bad id / bad present -> 400');
+
+  // picture status + auto-delete
+  {
+    const pedro = (await db().execute("SELECT id FROM rsvps WHERE husband = 'Pedro Santos'")).rows[0].id;
+    r = await call('/api/picture', { method: 'POST', cookie, body: { id: Number(pedro), action: 'received' } }); d = await r.json();
+    assert.equal(r.status, 200); assert.equal(d.guest.photo_received, true); assert.equal(d.totals.pictures, 2);
+    r = await call('/api/picture', { method: 'POST', cookie, body: { id: Number(pedro), action: 'unreceived' } }); d = await r.json();
+    assert.equal(d.guest.photo_received, false); assert.equal(d.totals.pictures, 1);
+    r = await call('/api/picture', { method: 'POST', cookie, body: { id: Number(pedro), action: 'nope' } });
+    assert.equal(r.status, 400);
+    ok('staff can mark / unmark a picture as received');
+
+    const ins = await db().execute("INSERT INTO rsvps (husband, wife, search, photo_url) VALUES ('Pic', 'Saver', 'pic saver', 'db') RETURNING id");
+    const pid = Number(ins.rows[0].id);
+    await db().execute({ sql: "INSERT INTO rsvp_photos (rsvp_id, mime, data) VALUES (?, 'image/jpeg', ?)", args: [pid, new Uint8Array([255, 216, 255, 1, 2, 3])] });
+    r = await call('/api/photo?id=' + pid, { cookie });
+    assert.equal(r.status, 200); assert.equal(r.headers.get('content-type'), 'image/jpeg');
+    r = await call('/api/settings', { cookie }); d = await r.json();
+    assert.equal(d.autoDelete, false); assert.equal(d.stored.count, 1);
+    r = await call('/api/picture', { method: 'POST', cookie, body: { id: pid, action: 'saved' } }); d = await r.json();
+    assert.equal(d.deleted, false); assert.equal(d.guest.has_photo, true);
+    ok('saving with auto-delete off keeps the picture');
+    r = await call('/api/settings', { method: 'POST', cookie, body: { autoDelete: true } }); d = await r.json();
+    assert.equal(d.autoDelete, true);
+    r = await call('/api/picture', { method: 'POST', cookie, body: { id: pid, action: 'saved' } }); d = await r.json();
+    assert.equal(d.deleted, true); assert.equal(d.guest.has_photo, false); assert.equal(d.guest.photo_received, true);
+    assert.equal((await db().execute('SELECT COUNT(*) n FROM rsvp_photos')).rows[0].n, 0);
+    ok('auto-delete removes the picture but keeps "picture received"');
+    await db().execute({ sql: 'DELETE FROM rsvps WHERE id = ?', args: [pid] });
+  }
 
   r = await call('/api/remove', { method: 'POST', body: { id: juan } });
   assert.equal(r.status, 401); ok('remove without login -> 401');

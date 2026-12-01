@@ -34,7 +34,7 @@
     </section>
 
     <section id="app" hidden>
-      <nav class="tabs" aria-label="Sections">
+      <nav class="tabs tabs3" aria-label="Sections">
         <button type="button" class="tab" id="tab-checkin" aria-current="page">
           <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path d="m5 12.5 4 4 10-10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           Check-in
@@ -43,14 +43,18 @@
           <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="10" r="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
           Photos
         </button>
+        <button type="button" class="tab" id="tab-settings">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>
+          Settings
+        </button>
       </nav>
       <div id="view-checkin">
-      <div class="toolbar">
-        <p class="counts" aria-live="polite"><strong id="present-count">0</strong> of <strong id="registered-count">0</strong> present</p>
-        <button type="button" id="logout" class="link">
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          Log out
-        </button>
+      <div class="toolbar" hidden>
+      </div>
+      <div class="stats" aria-live="polite">
+        <div class="stat"><span class="stat-num" id="registered-count">0</span><span class="stat-lbl">Registered</span></div>
+        <div class="stat"><span class="stat-num" id="present-count">0</span><span class="stat-lbl">Checked in</span></div>
+        <div class="stat"><span class="stat-num" id="pictures-count">0</span><span class="stat-lbl">Pictures received</span></div>
       </div>
       <div class="search">
         <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -71,6 +75,21 @@
         </div>
         <p id="photo-status" class="state" aria-live="polite"></p>
         <ul id="photo-grid" class="grid"></ul>
+      </div>
+      <div id="view-settings" hidden>
+        <section class="setting">
+          <div class="setting-text">
+            <h2 class="setting-title">Auto-delete pictures after download</h2>
+            <p class="setting-help">When a staff member downloads a couple&rsquo;s picture, remove it from the database to save space. The couple stays marked as <b>picture received</b>. Keep this off until you are sure every download is safely saved.</p>
+          </div>
+          <label class="switch"><input type="checkbox" id="auto-delete" role="switch"><span class="switch-track"><span class="switch-knob"></span></span><span class="sr-only">Auto-delete pictures after download</span></label>
+        </section>
+        <p class="setting-storage" id="storage-info"></p>
+        <p id="settings-status" class="state" aria-live="polite"></p>
+        <button type="button" id="logout" class="btn btn-ghost btn-block">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Log out
+        </button>
       </div>
     </section>
   </main>
