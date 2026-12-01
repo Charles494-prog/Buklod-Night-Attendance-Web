@@ -60,9 +60,15 @@ function setStatus(text, isError = false) {
   $('status').classList.toggle('is-error', isError);
 }
 
+// per-device setting: hide couples who are already checked in
+let hidePresent = localStorage.getItem('bn_hidePresent') === '1';
 function render() {
   const list = $('list');
-  list.replaceChildren(...guests.map(renderGuest));
+  const shown = hidePresent ? guests.filter((g) => !g.present_at) : guests;
+  list.replaceChildren(...shown.map(renderGuest));
+  const hidden = guests.length - shown.length;
+  $('hidden-note').hidden = !hidden;
+  $('hidden-note').textContent = `${hidden} checked-in ${hidden === 1 ? 'couple is' : 'couples are'} hidden on this screen (Settings).`;
 }
 
 const TRASH_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
@@ -87,9 +93,7 @@ function renderGuest(g) {
   li.className = 'guest' + (g.present_at ? ' is-present' : '');
 
   // avatar: their picture, or a monogram
-  let av;
-  if (g.photo_url) av = thumb(g);
-  else { av = document.createElement('div'); av.className = 'avatar'; av.textContent = initials(g); av.setAttribute('aria-hidden', 'true'); }
+  if (!g.photo_url) li.classList.add('no-pic');
 
   const body = document.createElement('div');
   body.className = 'guest-body';
@@ -144,7 +148,8 @@ function renderGuest(g) {
   rm.addEventListener('click', () => confirmRemove(g));
   row.append(pic, rm);
   actions.append(row);
-  li.append(av, body, actions);
+  if (g.photo_url) li.append(thumb(g));
+  li.append(body, actions);
   return li;
 }
 
@@ -468,6 +473,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('tab-photos').addEventListener('click', () => showTab('photos'));
   $('tab-settings').addEventListener('click', () => showTab('settings'));
   $('auto-delete').addEventListener('change', saveAutoDelete);
+  $('hide-present').checked = hidePresent;
+  $('hide-present').addEventListener('change', (e) => {
+    hidePresent = e.target.checked;
+    localStorage.setItem('bn_hidePresent', hidePresent ? '1' : '0');
+    $('settings-status').textContent = hidePresent ? 'Saved on this device. Checked-in couples are hidden from your list.' : 'Saved on this device. Checked-in couples are shown again.';
+    render();
+  });
   $('download-all').addEventListener('click', downloadAll);
   $('viewer').addEventListener('close', () => { $('viewer-img').removeAttribute('src'); });
 

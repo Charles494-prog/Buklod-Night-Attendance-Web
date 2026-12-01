@@ -63,6 +63,7 @@
       </div>
       <p id="status" class="state" aria-live="polite"></p>
       <ul id="list" class="list"></ul>
+      <p id="hidden-note" class="state hidden-note" hidden></p>
       </div>
 
       <div id="view-photos" hidden>
@@ -83,6 +84,13 @@
             <p class="setting-help">When a staff member downloads a couple&rsquo;s picture, remove it from the database to save space. The couple stays marked as <b>picture received</b>. Keep this off until you are sure every download is safely saved.</p>
           </div>
           <label class="switch"><input type="checkbox" id="auto-delete" role="switch"><span class="switch-track"><span class="switch-knob"></span></span><span class="sr-only">Auto-delete pictures after download</span></label>
+        </section>
+        <section class="setting">
+          <div class="setting-text">
+            <h2 class="setting-title">Hide checked-in couples on my screen</h2>
+            <p class="setting-help">Only affects this phone or computer. Couples you or other staff have checked in disappear from your list, so you only see who is still arriving. Searching an RSVP number still works the same way.</p>
+          </div>
+          <label class="switch"><input type="checkbox" id="hide-present" role="switch"><span class="switch-track"><span class="switch-knob"></span></span><span class="sr-only">Hide checked-in couples on my screen</span></label>
         </section>
         <p class="setting-storage" id="storage-info"></p>
         <p id="settings-status" class="state" aria-live="polite"></p>

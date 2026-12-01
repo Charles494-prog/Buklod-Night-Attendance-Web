@@ -157,3 +157,14 @@ svg.rings.rh circle{stroke:none}
 .switch input:checked+.switch-track .switch-knob{transform:translateX(24px);background:#fff}
 .switch input:focus-visible+.switch-track{outline:2px solid var(--gold-hi);outline-offset:2px}
 .btn-block{width:100%;margin-top:18px}
+
+/* square, editorial finish: no rounded corners anywhere */
+.frame,.card,.input,.btn,.tab,.tabs,.tabs3 .tab,.stat,.guest,.thumb,.guest .thumb,.chip,.photo,.setting,.search .input,.btn-main,.guest-tools .btn-icon,.dialog,.viewer{border-radius:0!important}
+.switch-track,.switch-knob{border-radius:0!important}
+.guest{grid-template-columns:auto 1fr auto}
+.guest.no-pic{grid-template-columns:1fr auto}
+.guest .thumb{width:56px;height:56px}
+.chip{padding:1px 8px;letter-spacing:.04em}
+.setting+.setting{margin-top:10px}
+.hidden-note{font-style:italic}
+@media (max-width:480px){.guest{grid-template-columns:auto 1fr}.guest.no-pic{grid-template-columns:1fr}}
