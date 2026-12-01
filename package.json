@@ -1,0 +1,14 @@
+{
+  "name": "buklod-night-attendance-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "check": "for f in api/*.js app.js scripts/*.mjs; do node --check $f || exit 1; done",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.15.0"
+  }
+}

@@ -1,0 +1,166 @@
+// Local smoke test (not deployed). Run: node scripts/smoke.mjs
+// Uses a throwaway local libSQL file database; no Turso account needed.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const dbFile = path.join(root, 'test.db');
+fs.rmSync(dbFile, { force: true });
+process.env.TURSO_DATABASE_URL = 'file:' + dbFile;
+process.env.STAFF_PIN = '2468';
+process.env.SESSION_SECRET = 'smoke-test-secret-0123456789abcdef';
+
+const routes = {};
+for (const name of ['login', 'logout', 'guests', 'present', 'photos']) {
+  routes['/api/' + name] = (await import(path.join(root, 'api', name + '.js'))).default;
+}
+const { db, ensureSchema } = await import(path.join(root, 'api', '_lib.js'));
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://localhost');
+  if (routes[u.pathname]) return routes[u.pathname](req, res);
+  const file = u.pathname === '/' ? 'index.html' : u.pathname.slice(1);
+  if (!['index.html', 'app.js', 'style.css'].includes(file)) { res.statusCode = 404; return res.end(); }
+  res.setHeader('Content-Type', types[path.extname(file)]);
+  res.end(fs.readFileSync(path.join(root, file)));
+});
+await new Promise((r) => server.listen(0, r));
+const base = `http://localhost:${server.address().port}`;
+
+const call = (p, { method = 'GET', body, cookie } = {}) =>
+  fetch(base + p, {
+    method,
+    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}) },
+    body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+  });
+
+let passed = 0;
+const ok = (msg) => { passed++; console.log('ok -', msg); };
+
+try {
+  let r = await call('/api/login', { method: 'POST', body: { pin: '0000' } });
+  assert.equal(r.status, 401); assert.ok((await r.json()).error); ok('wrong PIN -> 401');
+
+  r = await call('/api/login', { method: 'POST', body: { pin: 1234 } });
+  assert.equal(r.status, 400); ok('non-string PIN -> 400');
+
+  r = await call('/api/login', { method: 'POST', body: '{bad json' });
+  assert.equal(r.status, 400); ok('bad JSON -> 400');
+
+  r = await call('/api/login', { method: 'POST', body: { pin: '2468' } });
+  assert.equal(r.status, 200);
+  const setCookie = r.headers.get('set-cookie');
+  assert.match(setCookie, /^bn_staff=[^;]+\./);
+  for (const a of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Max-Age=43200']) assert.ok(setCookie.includes(a), a);
+  const cookie = setCookie.split(';')[0];
+  ok('right PIN sets signed HttpOnly/Secure/SameSite=Strict cookie');
+
+  r = await call('/api/guests');
+  assert.equal(r.status, 401); ok('guests without cookie -> 401');
+
+  r = await call('/api/guests', { cookie: cookie.slice(0, -2) + 'xx' });
+  assert.equal(r.status, 401); ok('tampered cookie -> 401');
+
+  r = await call('/api/guests', { method: 'POST', cookie });
+  assert.equal(r.status, 405); ok('wrong method -> 405');
+
+  await ensureSchema();
+  await db().batch([
+    { sql: 'INSERT INTO rsvps (husband, wife, search, photo_url) VALUES (?, ?, ?, ?)', args: ['Juan Dela Cruz', 'Maria Dela Cruz', 'juan dela cruz maria dela cruz', 'https://abc123.public.blob.vercel-storage.com/juan.jpg'] },
+    { sql: 'INSERT INTO rsvps (husband, wife, search) VALUES (?, ?, ?)', args: ['Pedro Santos', 'Ana_Lim Santos', 'pedro santos ana_lim santos'] },
+  ], 'write');
+
+  const cols = (await db().execute('PRAGMA table_info(rsvps)')).rows.map((c) => c.name);
+  assert.deepEqual(cols, ['id', 'husband', 'wife', 'search', 'photo_url', 'created_at', 'present_at', 'consent_at']);
+  await db().execute('ALTER TABLE rsvps ADD COLUMN consent_at TEXT').then(() => assert.fail('expected duplicate'), (e) => assert.match(e.message, /duplicate column/i));
+  ok('schema has consent_at; duplicate-column error is what ensureSchema ignores');
+
+  r = await call('/api/guests?q=', { cookie });
+  let d = await r.json();
+  assert.equal(r.status, 200); assert.equal(d.guests.length, 2); assert.deepEqual(d.totals, { registered: 2, present: 0 });
+  ok('empty q -> recent list + totals');
+
+  r = await call('/api/guests?q=' + encodeURIComponent('  MARIA '), { cookie });
+  d = await r.json();
+  assert.equal(d.guests.length, 1); assert.equal(d.guests[0].husband, 'Juan Dela Cruz'); assert.equal(d.guests[0].has_photo, true);
+  assert.equal(d.guests[0].photo_url, 'https://abc123.public.blob.vercel-storage.com/juan.jpg');
+  const juan = d.guests[0].id;
+  ok("search finds by wife's name (case-insensitive), has_photo true");
+
+  r = await call('/api/photos');
+  assert.equal(r.status, 401); ok('photos without cookie -> 401');
+  await db().execute({ sql: 'INSERT INTO rsvps (husband, wife, search, photo_url, created_at) VALUES (?, ?, ?, ?, ?)', args: ['Jose Rizal', 'Josephine Bracken', 'jose rizal josephine bracken', 'https://abc123.public.blob.vercel-storage.com/jose.png', '2099-01-01 00:00:00'] });
+  await db().execute({ sql: 'INSERT INTO rsvps (husband, wife, search, photo_url) VALUES (?, ?, ?, ?)', args: ['Evil', 'Url', 'evil url', 'javascript:alert(1)'] });
+  r = await call('/api/photos', { cookie }); d = await r.json();
+  assert.equal(r.status, 200); assert.equal(d.count, 2);
+  assert.deepEqual(d.photos.map((p) => p.husband), ['Jose Rizal', 'Juan Dela Cruz']);
+  assert.deepEqual(Object.keys(d.photos[0]).sort(), ['created_at', 'husband', 'id', 'photo_url', 'wife']);
+  ok('photos lists only couples with a (Blob) photo, newest first');
+  await db().execute("DELETE FROM rsvps WHERE husband IN ('Jose Rizal', 'Evil')");
+
+  r = await call('/api/guests?q=_', { cookie }); d = await r.json();
+  assert.equal(d.guests.length, 1); assert.equal(d.guests[0].husband, 'Pedro Santos');
+  r = await call('/api/guests?q=%25', { cookie }); d = await r.json();
+  assert.equal(d.guests.length, 0);
+  ok('% and _ are escaped as literals');
+
+  r = await call('/api/present', { method: 'POST', cookie, body: { id: juan, present: true } });
+  d = await r.json();
+  assert.equal(r.status, 200); assert.match(d.guest.present_at, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/); assert.equal(d.totals.present, 1);
+  ok('present true sets present_at');
+
+  r = await call('/api/present', { method: 'POST', cookie, body: { id: juan, present: false } });
+  d = await r.json();
+  assert.equal(r.status, 200); assert.equal(d.guest.present_at, null); assert.equal(d.totals.present, 0);
+  ok('present false clears present_at');
+
+  for (const body of [{ id: 'abc', present: true }, { id: 1.5, present: true }, { id: -1, present: true }, { id: juan, present: 'yes' }, {}]) {
+    r = await call('/api/present', { method: 'POST', cookie, body });
+    assert.equal(r.status, 400, JSON.stringify(body));
+  }
+  ok('bad id / bad present -> 400');
+
+  r = await call('/api/present', { method: 'POST', cookie, body: { id: 99999, present: true } });
+  assert.equal(r.status, 404); ok('unknown id -> 404');
+
+  r = await call('/api/present', { method: 'POST', body: { id: juan, present: true } });
+  assert.equal(r.status, 401); ok('present without cookie -> 401');
+
+  r = await call('/api/logout', { method: 'POST', cookie });
+  assert.match(r.headers.get('set-cookie'), /Max-Age=0/); ok('logout clears cookie');
+
+  const secret = process.env.SESSION_SECRET; delete process.env.SESSION_SECRET;
+  r = await call('/api/guests', { cookie }); d = await r.json();
+  assert.equal(r.status, 500); assert.match(d.error, /SESSION_SECRET/); assert.ok(!JSON.stringify(d).includes('at '));
+  process.env.SESSION_SECRET = secret;
+  ok('missing env var -> clear 500 JSON');
+
+  // lockout: use a distinct fake IP; 1s delay per failure, so this takes ~10s
+  const t0 = Date.now();
+  for (let i = 0; i < 10; i++) {
+    r = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.9' }, body: '{"pin":"nope"}' });
+    assert.equal(r.status, 401);
+  }
+  assert.ok(Date.now() - t0 >= 9500, 'each failure delayed ~1s');
+  r = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.9' }, body: '{"pin":"2468"}' });
+  assert.equal(r.status, 429); assert.ok(r.headers.get('retry-after'));
+  ok('1s delay per failure; 10 failures -> 429 lockout even with right PIN');
+
+  r = await call('/'); const html = await r.text();
+  assert.equal(r.status, 200); assert.ok(html.includes('name="robots" content="noindex'));
+  assert.ok(!/<script>(?!<)|\son[a-z]+=/i.test(html.replace(/<script src[^>]*><\/script>/g, '')));
+  ok('index.html served, noindex, no inline scripts/handlers');
+
+  console.log(`\nAll ${passed} checks passed.`);
+} catch (e) {
+  console.error('FAIL:', e.message);
+  process.exitCode = 1;
+} finally {
+  server.close();
+  db().close();
+  fs.rmSync(dbFile, { force: true });
+}

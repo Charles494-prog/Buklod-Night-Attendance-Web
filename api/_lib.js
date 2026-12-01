@@ -1,0 +1,168 @@
+import crypto from 'node:crypto';
+import { createClient } from '@libsql/client';
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS rsvps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  husband TEXT NOT NULL,
+  wife TEXT NOT NULL,
+  search TEXT NOT NULL,
+  photo_url TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  present_at TEXT
+)`,
+  `CREATE INDEX IF NOT EXISTS rsvps_search ON rsvps(search)`,
+];
+
+export const COOKIE = 'bn_staff';
+const SESSION_MS = 12 * 60 * 60 * 1000;
+
+export class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function env(name) {
+  const v = process.env[name];
+  if (!v) throw new HttpError(500, `Server is not configured: missing ${name}.`);
+  return v;
+}
+
+let client;
+let schemaReady;
+
+export function db() {
+  if (!client) {
+    const url = env('TURSO_DATABASE_URL');
+    const opts = { url };
+    if (!url.startsWith('file:')) opts.authToken = env('TURSO_AUTH_TOKEN');
+    client = createClient(opts);
+  }
+  return client;
+}
+
+export async function ensureSchema() {
+  if (!schemaReady) {
+    schemaReady = (async () => {
+      await db().batch(SCHEMA, 'write');
+      try {
+        await db().execute('ALTER TABLE rsvps ADD COLUMN consent_at TEXT');
+      } catch (e) {
+        if (!/duplicate column/i.test(String(e?.message))) throw e;
+      }
+    })().catch((e) => {
+      schemaReady = undefined;
+      throw e;
+    });
+  }
+  return schemaReady;
+}
+
+export function send(res, status, data) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify(data));
+}
+
+export async function readJson(req) {
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
+    try {
+      return JSON.parse(String(req.body));
+    } catch {
+      throw new HttpError(400, 'Invalid JSON body.');
+    }
+  }
+  let raw = '';
+  for await (const chunk of req) {
+    raw += chunk;
+    if (raw.length > 10_000) throw new HttpError(413, 'Body too large.');
+  }
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, 'Invalid JSON body.');
+  }
+}
+
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
+
+export function safeEqual(a, b) {
+  return crypto.timingSafeEqual(sha(a), sha(b));
+}
+
+function sign(payload) {
+  return crypto.createHmac('sha256', env('SESSION_SECRET')).update(payload).digest('base64url');
+}
+
+export function makeToken() {
+  const payload = Buffer.from(JSON.stringify({ exp: Date.now() + SESSION_MS })).toString('base64url');
+  return `${payload}.${sign(payload)}`;
+}
+
+export function verifyToken(token) {
+  if (typeof token !== 'string') return false;
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return false;
+  if (!safeEqual(sig, sign(payload))) return false;
+  try {
+    const { exp } = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    return typeof exp === 'number' && exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+export function getCookie(req, name) {
+  const header = req.headers?.cookie || '';
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=');
+    if (i > -1 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return undefined;
+}
+
+export function sessionCookie(token, maxAgeSec) {
+  return `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAgeSec}`;
+}
+
+export const SESSION_SECONDS = SESSION_MS / 1000;
+
+export function requireAuth(req) {
+  env('SESSION_SECRET');
+  if (!verifyToken(getCookie(req, COOKIE))) throw new HttpError(401, 'Please sign in.');
+}
+
+export function requireMethod(req, method) {
+  if (req.method !== method) throw new HttpError(405, 'Method not allowed.');
+}
+
+/** Wrap a handler: JSON errors only, never stack traces. */
+export function handle(fn) {
+  return async (req, res) => {
+    try {
+      await fn(req, res);
+    } catch (e) {
+      if (e instanceof HttpError) return send(res, e.status, { error: e.message });
+      console.error(JSON.stringify({ level: 'error', msg: e?.message || String(e) }));
+      send(res, 500, { error: 'Something went wrong. Please try again.' });
+    }
+  };
+}
+
+const PHOTO_RE = /^https:\/\/[a-z0-9-]+\.public\.blob\.vercel-storage\.com\//i;
+/** Only pass through Vercel Blob https URLs (matches the CSP); anything else is treated as no photo. */
+export function safePhoto(url) {
+  return typeof url === 'string' && PHOTO_RE.test(url) ? url : null;
+}
+
+export async function totals() {
+  const r = await db().execute(
+    'SELECT COUNT(*) AS registered, COUNT(present_at) AS present FROM rsvps'
+  );
+  return { registered: Number(r.rows[0].registered), present: Number(r.rows[0].present) };
+}
