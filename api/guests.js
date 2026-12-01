@@ -11,7 +11,11 @@ export default handle(async (req, res) => {
   if (q.length > 100) throw new HttpError(400, 'Search is too long.');
 
   const cols = 'id, husband, wife, present_at, photo_url';
-  const r = q
+  // a guest's RSVP number (e.g. "42" or "#0042") finds them directly
+  const idMatch = /^#?0*(\d{1,9})$/.exec(q);
+  const r = idMatch
+    ? await db().execute({ sql: `SELECT ${cols} FROM rsvps WHERE id = ?`, args: [Number(idMatch[1])] })
+    : q
     ? await db().execute({
         sql: `SELECT ${cols} FROM rsvps WHERE search LIKE ? ESCAPE '\\' ORDER BY husband COLLATE NOCASE LIMIT 50`,
         args: [`%${q.replace(/[\\%_]/g, (c) => '\\' + c)}%`],

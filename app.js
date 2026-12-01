@@ -70,6 +70,10 @@ function renderGuest(g) {
   const info = document.createElement('div');
   info.className = 'guest-name';
   info.textContent = coupleName(g);
+  const no = document.createElement('span');
+  no.className = 'guest-no';
+  no.textContent = rsvpNo(g.id);
+  info.append(' ', no);
 
   const actions = document.createElement('div');
   actions.className = 'guest-actions';
@@ -97,6 +101,7 @@ function renderGuest(g) {
 function coupleName(g) {
   return `Mr. ${g.husband} & Mrs. ${g.wife}`;
 }
+const rsvpNo = (id) => '#' + String(id).padStart(4, '0');
 
 function thumb(g) {
   const b = document.createElement('button');
