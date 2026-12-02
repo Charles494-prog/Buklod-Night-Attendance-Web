@@ -39,9 +39,19 @@ async function api(path, opts = {}) {
 
 function toLogin() {
   clearTimeout(refreshTimer);
+  clearTimeout(debounce); debounce = 0;
+  searchSeq++; // a search still in flight must not redraw guests over the login screen
   stamp = '';
   guests = [];
+  photos = [];
   $('list').replaceChildren();
+  // signed out (logout or an expired session): camera off, every dialog closed, no guest data left on screen
+  closeScanner();
+  for (const id of ['viewer', 'confirm', 'del']) if ($(id).open) $(id).close();
+  $('viewer-img').removeAttribute('src');
+  $('photo-grid').replaceChildren();
+  $('q').value = '';
+  for (const id of ['status', 'photo-status', 'settings-status', 'scan-status']) $(id).textContent = '';
   show('login');
   $('pin').value = '';
   $('pin').focus();
@@ -162,9 +172,13 @@ function renderGuest(g) {
 
 async function setPicture(g, action, btn) {
   if (btn) btn.disabled = true;
+  searchSeq++; // a background refresh already on its way would bring back the old state
+  busy++;
   try {
     const data = await api('/api/picture', { method: 'POST', body: JSON.stringify({ id: g.id, action }) });
     Object.assign(g, data.guest);
+    const cur = guests.find((x) => x.id === g.id);
+    if (cur && cur !== g) Object.assign(cur, data.guest);
     setTotals(data.totals);
     setStatus(action === 'received' ? `Picture marked as received for ${coupleName(g)}.` : action === 'unreceived' ? `Picture mark removed for ${coupleName(g)}.` : '');
     render();
@@ -173,7 +187,7 @@ async function setPicture(g, action, btn) {
     if (btn) btn.disabled = false;
     if (e instanceof AuthError) return toLogin();
     setStatus(`Could not save: ${e.message}`, true);
-  }
+  } finally { busy--; }
 }
 
 // solo guests (attending alone) have no wife: show just their name
@@ -433,14 +447,20 @@ async function mark(g, present, btn) {
   if (btn) btn.disabled = true;
   render();
   busy++;
+  searchSeq++; // throw away a background refresh already in flight: it would show the old state
   try {
     const data = await api('/api/present', { method: 'POST', body: JSON.stringify({ id: g.id, present }) });
     Object.assign(g, data.guest);
+    // the list may have been replaced meanwhile: update the object that is on screen now
+    const cur = guests.find((x) => x.id === g.id);
+    if (cur && cur !== g) Object.assign(cur, data.guest);
     setTotals(data.totals, data.stamp);
     setStatus('');
     render();
   } catch (e) {
     g.present_at = before;
+    const cur = guests.find((x) => x.id === g.id);
+    if (cur && cur !== g) cur.present_at = before;
     render();
     refreshTotals();
     if (e instanceof AuthError) return toLogin();
@@ -649,7 +669,13 @@ function workerDetector() {
     if (!img) return resolve(undefined);
     const id = ++seq;
     const done = (e) => { if (e.data.id !== id) return; scanWorker.removeEventListener('message', done); clearTimeout(t); resolve(e.data.text); };
-    const t = setTimeout(() => { scanWorker.removeEventListener('message', done); resolve(undefined); }, 1500);
+    // stuck on a slow frame: start a fresh worker so later frames do not queue behind it
+    const t = setTimeout(() => {
+      scanWorker.removeEventListener('message', done);
+      try { scanWorker.terminate(); } catch { /* ignore */ }
+      scanWorker = new Worker('/scan-worker.js');
+      resolve(undefined);
+    }, 1500);
     scanWorker.addEventListener('message', done);
     // every 4th frame also tries light-on-dark codes (phone screens in dark mode)
     scanWorker.postMessage({ id, buf: img.data.buffer, w: img.width, h: img.height, invert: n++ % 4 === 3 }, [img.data.buffer]);
@@ -681,7 +707,7 @@ function runScan(detect) {
       last = now;
       let raw;
       try { raw = await detect(video); } catch { raw = undefined; }
-      if (!scanLoop) return;
+      if (!scanLoop || scanBusy) return void (scanLoop && (scanLoop = requestAnimationFrame(tick)));
       // the ticket just handled is often still in view: ignore it for a few seconds
       if (raw && !(raw === lastCode && now - lastAt < 4000)) {
         lastCode = raw; lastAt = now;
@@ -692,10 +718,12 @@ function runScan(detect) {
     }
     scanLoop = requestAnimationFrame(tick);
   };
+  cancelAnimationFrame(scanLoop); // never two loops feeding detect()
   scanLoop = requestAnimationFrame(tick);
 }
 
 function stopCamera() {
+  camGen++; // a camera still starting up is stopped as soon as it arrives
   clearTimeout(nextTimer);
   cancelAnimationFrame(scanLoop);
   scanLoop = 0;
@@ -749,8 +777,12 @@ function switchCamera() {
   startCamera();
 }
 
+let camGen = 0;   // which startCamera call is current (overlapping calls must not leak a stream)
+let scanSeq = 0;  // which scan/lookup is current: late replies for an older ticket are ignored
 async function startCamera() {
   clearTimeout(nextTimer);
+  scanSeq++;
+  scanBusy = false; // a lookup still waiting belongs to the old scan and is ignored
   scanGuest = null;
   $('scan-result').hidden = true;
   $('scan-result').classList.remove('is-ok', 'is-dup');
@@ -765,13 +797,18 @@ async function startCamera() {
     $('scan-cam').hidden = true;
     return setScanStatus('This browser cannot open the camera. Type the RSVP number below.', true);
   }
+  if (scanStream) stopCamera(); // ended/dead stream: release it before asking for a new one
   setScanStatus('Starting camera…');
   try {
     const detect = await getDetector();
     const video0 = camIndex >= 0 && camIds[camIndex]
       ? { deviceId: { exact: camIds[camIndex] } }
       : { facingMode: 'environment' };
-    scanStream = await navigator.mediaDevices.getUserMedia({ video: { ...video0, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }, audio: false });
+    const gen = ++camGen;
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { ...video0, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }, audio: false });
+    // another start/stop happened while waiting (tab hidden, Scan next, switch camera, closed): drop this one
+    if (gen !== camGen || !$('scanner').open || document.hidden) { for (const t of stream.getTracks()) t.stop(); return; }
+    scanStream = stream;
     // sharp focus on a ticket held close: continuous autofocus where the phone allows it
     try {
       const track = scanStream.getVideoTracks()[0];
@@ -824,22 +861,24 @@ function showScanGuest(g) {
 }
 
 async function lookup(code) {
-  if (scanBusy) return;
+  const seq = ++scanSeq; // a newer scan replaces an older lookup still waiting for its answer
   scanBusy = true;
   setScanStatus('Checking ticket…');
   try {
     const data = await api('/api/scan', { method: 'POST', body: JSON.stringify({ code: String(code) }) });
+    if (seq !== scanSeq) return;
     if (navigator.vibrate) navigator.vibrate(60);
     showScanGuest(data.guest);
   } catch (e) {
     if (e instanceof AuthError) { closeScanner(); return toLogin(); }
+    if (seq !== scanSeq) return;
     $('scan-result').hidden = true;
     setScanStatus(e.message, true);
     if (navigator.vibrate) navigator.vibrate([40, 60, 40]);
     // bad/unknown ticket: keep the camera up and resume looking after a moment
     if ($('scanner').open && scanStream) nextTimer = setTimeout(() => { if ($('scanner').open && !scanGuest) startCamera(); }, 1500);
   } finally {
-    scanBusy = false;
+    if (seq === scanSeq) scanBusy = false;
   }
 }
 
@@ -849,16 +888,18 @@ async function scanCheckIn() {
   const btn = $('scan-checkin');
   btn.disabled = true;
   btn.textContent = 'Checking in…';
+  $('scan-next').disabled = true; // finish this couple before scanning the next
   try {
     const data = await api('/api/present', { method: 'POST', body: JSON.stringify({ id: g.id, present: true }) });
     setTotals(data.totals, data.stamp);
+    const inList = guests.find((x) => x.id === g.id);
+    if (inList) { Object.assign(inList, data.guest); render(); }
+    if (scanGuest !== g) return; // the screen moved on to another ticket: don't show this one over it
     showScanGuest(data.guest);
     $('scan-result').classList.remove('is-dup');
     $('scan-result').classList.add('is-ok');
     $('scan-state').textContent = `Checked in at ${fmtTime(data.guest.present_at)} — welcome!`;
     if (navigator.vibrate) navigator.vibrate(120);
-    const inList = guests.find((x) => x.id === g.id);
-    if (inList) { Object.assign(inList, data.guest); render(); }
     // back to the camera by itself for the next couple in line
     if (scanStream) {
       setScanStatus('Next scan in a moment…');
@@ -866,9 +907,12 @@ async function scanCheckIn() {
     }
   } catch (e) {
     if (e instanceof AuthError) { closeScanner(); return toLogin(); }
+    if (scanGuest !== g) return;
     btn.disabled = false;
     btn.textContent = 'Check in';
     setScanStatus(`Could not save: ${e.message}`, true);
+  } finally {
+    $('scan-next').disabled = false;
   }
 }
 
