@@ -16,6 +16,8 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS rsvp_photos (rsvp_id INTEGER PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL)',
   // small preview of each wedding picture (the original stays full quality); src = which original it was made from
   'CREATE TABLE IF NOT EXISTS rsvp_thumbs (rsvp_id INTEGER PRIMARY KEY, src TEXT NOT NULL, data BLOB NOT NULL)',
+  // wrong-PIN counters shared by every server instance (in-memory counters reset per instance)
+  'CREATE TABLE IF NOT EXISTS pin_fails (key TEXT PRIMARY KEY, n INTEGER NOT NULL, first INTEGER NOT NULL)',
 ];
 
 export const COOKIE = 'bn_staff';
@@ -30,7 +32,11 @@ export class HttpError extends Error {
 
 export function env(name) {
   const v = process.env[name];
-  if (!v) throw new HttpError(500, `Server is not configured: missing ${name}.`);
+  if (!v) {
+    // the variable name goes to the server log only, never to the (unauthenticated) client
+    console.error(JSON.stringify({ level: 'error', msg: 'missing environment variable', name }));
+    throw new HttpError(500, 'The server is not set up yet. Please tell the organizer.');
+  }
   return v;
 }
 
@@ -108,8 +114,10 @@ export function safeEqual(a, b) {
   return crypto.timingSafeEqual(sha(a), sha(b));
 }
 
+// The key includes the staff PIN: changing STAFF_PIN (lost phone, staff left) signs every phone out.
 function sign(payload) {
-  return crypto.createHmac('sha256', env('SESSION_SECRET')).update(payload).digest('base64url');
+  const key = `${env('SESSION_SECRET')}|${sha(env('STAFF_PIN')).toString('hex')}`;
+  return crypto.createHmac('sha256', key).update(payload).digest('base64url');
 }
 
 export function makeToken() {
@@ -147,11 +155,47 @@ export const SESSION_SECONDS = SESSION_MS / 1000;
 
 export function requireAuth(req) {
   env('SESSION_SECRET');
+  env('STAFF_PIN');
   if (!verifyToken(getCookie(req, COOKIE))) throw new HttpError(401, 'Please sign in.');
 }
 
 export function requireMethod(req, method) {
   if (req.method !== method) throw new HttpError(405, 'Method not allowed.');
+}
+
+/** Client IP: Vercel sets x-real-ip / x-vercel-forwarded-for itself; x-forwarded-for is a fallback for local runs. */
+export function clientIp(req) {
+  const h = req.headers || {};
+  return String(h['x-real-ip'] || h['x-vercel-forwarded-for'] || h['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
+}
+
+/**
+ * Count a PIN attempt BEFORE the PIN is compared (so guesses sent all at once are counted too),
+ * in the shared database (so every server instance sees the same count). Throws 429 once a key
+ * has used up `max` attempts in the window. Call pinOk(keys) after a right PIN.
+ */
+export async function pinAttempt(res, keys, windowMs = 10 * 60 * 1000) {
+  await ensureSchema();
+  const now = Date.now(), old = now - windowMs;
+  const out = await db().batch([{ sql: 'DELETE FROM pin_fails WHERE first < ? AND n > 0', args: [old - windowMs] }, ...keys.map(([key]) => ({
+    sql: `INSERT INTO pin_fails (key, n, first) VALUES (?, 1, ?) ON CONFLICT(key) DO UPDATE SET
+            n = CASE WHEN first < ? THEN 1 ELSE n + 1 END, first = CASE WHEN first < ? THEN excluded.first ELSE first END
+          RETURNING n, first`,
+    args: [key, now, old, old],
+  }))], 'write');
+  keys.forEach(([, max, message], i) => {
+    const { n, first } = out[i + 1].rows[0];
+    if (Number(n) > max) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil((Number(first) + windowMs - now) / 1000))));
+      throw new HttpError(429, message);
+    }
+  });
+}
+export async function pinOk(perIpKey, sharedKeys = []) {
+  await db().batch([
+    { sql: 'DELETE FROM pin_fails WHERE key = ?', args: [perIpKey] },
+    ...sharedKeys.map((k) => ({ sql: 'UPDATE pin_fails SET n = MAX(n - 1, 0) WHERE key = ?', args: [k] })),
+  ], 'write');
 }
 
 /** Wrap a handler: JSON errors only, never stack traces. */
@@ -233,26 +277,37 @@ export async function withTotals(stmt, mode = 'read') {
 }
 
 /**
- * Read what a scanner or staff member gave us: a signed QR token "BN1.<id>.<sig>"
- * (sig = first 12 base64url chars of HMAC-SHA256(String(id), RSVP_QR_SECRET)),
- * or a plain RSVP number ("42", "#0042"). Returns the id, or throws.
- * Plain numbers are allowed: they are printed on the ticket and staff can type them anyway.
+ * Read what a scanner or staff member gave us. Returns { id, check(row) }: look the row up by id,
+ * then call check(row) (needs row.created_at), which throws if the ticket does not belong to it.
+ *  - "BN2.<id>.<sig>": sig = first 12 base64url chars of HMAC-SHA256("<id>|<created_at>", RSVP_QR_SECRET).
+ *    Tied to when the RSVP was made, so if a record is removed and its number is used again,
+ *    the old ticket is refused.
+ *  - "BN1.<id>.<sig>" (old format, HMAC of the id only) is refused: it could match a newer couple
+ *    who got the same number after a reset. Staff can still type the number printed on it.
+ *  - plain RSVP number ("42", "#0042"): staff typing what is printed on the ticket.
  */
+const BAD_TICKET = 'This QR code is not a valid Buklod Night ticket. It may be for a removed RSVP.';
+
 export function parseTicket(code) {
   if (typeof code !== 'string' || code.length > 200) throw new HttpError(400, 'Unreadable code.');
   const s = code.trim();
-  const tok = /^BN1\.(\d{1,9})\.([A-Za-z0-9_-]{12})$/.exec(s);
+  const tok = /^BN([12])\.(\d{1,9})\.([A-Za-z0-9_-]{12})$/.exec(s);
   if (tok) {
-    const secret = process.env.RSVP_QR_SECRET;
-    if (!secret) {
-      console.warn(JSON.stringify({ level: 'warn', msg: 'RSVP_QR_SECRET is not set; QR signatures are not checked' }));
-    } else {
-      const want = crypto.createHmac('sha256', secret).update(tok[1]).digest('base64url').slice(0, 12);
-      if (!safeEqual(want, tok[2])) throw new HttpError(400, 'This QR code is not a valid Buklod Night ticket.');
-    }
-    return Number(tok[1]);
+    const [, ver, idStr, sig] = tok;
+    // fail closed: without the secret a QR cannot be checked, so it is not accepted at all
+    const secret = env('RSVP_QR_SECRET');
+    const mac = (msg) => crypto.createHmac('sha256', secret).update(msg).digest('base64url').slice(0, 12);
+    if (ver === '1') throw new HttpError(400, 'This is an old-style ticket. Type the RSVP number printed on it instead.');
+    return {
+      id: Number(idStr),
+      check(row) {
+        const created = String(row.created_at ?? '');
+        const good = safeEqual(mac(`${idStr}|${created}`), sig);
+        if (!good) throw new HttpError(400, BAD_TICKET);
+      },
+    };
   }
   const num = /^#?0*(\d{1,9})$/.exec(s);
-  if (num && Number(num[1]) > 0) return Number(num[1]);
+  if (num && Number(num[1]) > 0) return { id: Number(num[1]), check() {} };
   throw new HttpError(400, 'This is not a Buklod Night ticket.');
 }

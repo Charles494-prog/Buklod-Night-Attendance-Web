@@ -1,33 +1,17 @@
-import { handle, requireMethod, readJson, env, safeEqual, makeToken, sessionCookie, SESSION_SECONDS, send, HttpError } from './_lib.js';
+import { handle, requireMethod, readJson, env, safeEqual, makeToken, sessionCookie, SESSION_SECONDS, send, HttpError, clientIp, pinAttempt, pinOk } from './_lib.js';
 
-// Best-effort per-IP throttle. Lives in this function instance's memory only:
-// serverless instances are short-lived and not shared, so it is not a guarantee.
+// Wrong-PIN throttle kept in the shared database and counted BEFORE the PIN is compared, so guesses
+// sent in parallel or spread over several server instances are all counted.
+// Per phone/network: 10 tries per 10 minutes. No all-networks cap: a stranger spamming wrong PINs
+// must never be able to lock the real staff out on event night.
 const MAX_FAILS = 10;
-const LOCK_MS = 10 * 60 * 1000;
-const failures = new Map(); // ip -> { n, first, lockedUntil }
+const LOCKED = 'Too many wrong PINs. Please wait 10 minutes and try again.';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function clientIp(req) {
-  return String(req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-}
 
 export default handle(async (req, res) => {
   requireMethod(req, 'POST');
   const pinEnv = env('STAFF_PIN');
   env('SESSION_SECRET');
-
-  const ip = clientIp(req);
-  const now = Date.now();
-  let rec = failures.get(ip);
-  if (rec && !rec.lockedUntil && now - rec.first > LOCK_MS) { failures.delete(ip); rec = undefined; }
-  if (rec?.lockedUntil) {
-    if (rec.lockedUntil > now) {
-      res.setHeader('Retry-After', String(Math.ceil((rec.lockedUntil - now) / 1000)));
-      throw new HttpError(429, 'Too many wrong PINs. Please wait 10 minutes and try again.');
-    }
-    failures.delete(ip);
-  }
-  if (failures.size > 5000) failures.clear();
 
   const body = await readJson(req);
   const pin = body?.pin;
@@ -35,15 +19,13 @@ export default handle(async (req, res) => {
     throw new HttpError(400, 'Enter the staff PIN.');
   }
 
+  const ipKey = 'login:' + clientIp(req);
+  await pinAttempt(res, [[ipKey, MAX_FAILS, LOCKED]]);
   if (!safeEqual(pin, pinEnv)) {
-    const r = failures.get(ip) || { n: 0, first: now };
-    r.n += 1;
-    if (r.n >= MAX_FAILS) r.lockedUntil = now + LOCK_MS;
-    failures.set(ip, r);
     await sleep(1000);
     throw new HttpError(401, 'That PIN is not right. Please try again.');
   }
-  failures.delete(ip);
+  await pinOk(ipKey);
   res.setHeader('Set-Cookie', sessionCookie(makeToken(), SESSION_SECONDS));
   send(res, 200, { ok: true });
 });

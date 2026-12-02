@@ -164,7 +164,8 @@ try {
   ok('checking in twice keeps the first time');
 
   const sig = (id) => crypto.createHmac('sha256', 'smoke-qr-secret').update(String(id)).digest('base64url').slice(0, 12);
-  r = await call('/api/scan', { method: 'POST', cookie, body: { code: `BN1.${juan}.${sig(juan)}` } });
+  const at0 = (await db().execute({ sql: 'SELECT created_at FROM rsvps WHERE id = ?', args: [juan] })).rows[0].created_at;
+  r = await call('/api/scan', { method: 'POST', cookie, body: { code: `BN2.${juan}.${crypto.createHmac('sha256', 'smoke-qr-secret').update(`${juan}|${at0}`).digest('base64url').slice(0, 12)}` } });
   d = await r.json();
   assert.equal(r.status, 200); assert.equal(d.guest.id, juan); assert.equal(d.guest.present_at, first); assert.equal(d.guest.solo, false);
   r = await call('/api/scan', { method: 'POST', cookie, body: { code: '#' + String(juan).padStart(4, '0') } });
@@ -178,6 +179,20 @@ try {
   r = await call('/api/scan', { method: 'POST', body: { code: '1' } });
   assert.equal(r.status, 401);
   ok('scan: signed token, typed number, forged/unknown/unauthenticated rejected');
+
+  {
+    // BN2: tied to the RSVP's creation time
+    const row = (await db().execute({ sql: 'SELECT created_at FROM rsvps WHERE id = ?', args: [juan] })).rows[0];
+    const sig2 = (id, at) => crypto.createHmac('sha256', 'smoke-qr-secret').update(`${id}|${at}`).digest('base64url').slice(0, 12);
+    r = await call('/api/scan', { method: 'POST', cookie, body: { code: `BN2.${juan}.${sig2(juan, row.created_at)}` } });
+    assert.equal(r.status, 200); assert.equal((await r.json()).guest.id, juan);
+    r = await call('/api/scan', { method: 'POST', cookie, body: { code: `BN2.${juan}.${sig2(juan, '2020-01-01 00:00:00')}` } });
+    assert.equal(r.status, 400);
+    ok('scan BN2: ticket for this RSVP accepted; ticket from an earlier RSVP with the same number refused');
+    r = await call('/api/scan', { method: 'POST', cookie, body: { code: `BN1.${juan}.${sig(juan)}` } });
+    assert.equal(r.status, 400); assert.match((await r.json()).error, /Type the RSVP number/);
+    ok('scan BN1 (old format, not tied to the RSVP): refused with a type-the-number hint');
+  }
 
   r = await call('/api/present', { method: 'POST', cookie, body: { id: juan, present: false } });
   d = await r.json();
@@ -253,13 +268,21 @@ try {
   assert.equal(r.status, 401); ok('present without cookie -> 401');
 
   r = await call('/api/logout', { method: 'POST', cookie });
-  assert.match(r.headers.get('set-cookie'), /Max-Age=0/); ok('logout clears cookie');
+  assert.match(r.headers.get('set-cookie'), /Max-Age=0/); assert.equal(r.headers.get('clear-site-data'), '"cache"');
+  ok('logout clears cookie and cached pictures');
+
+  // changing the staff PIN signs every phone out (old cookies stop working)
+  r = await call('/api/guests', { cookie }); assert.equal(r.status, 200);
+  process.env.STAFF_PIN = '1357';
+  r = await call('/api/guests', { cookie }); assert.equal(r.status, 401);
+  process.env.STAFF_PIN = '2468';
+  ok('changing STAFF_PIN invalidates existing sessions');
 
   const secret = process.env.SESSION_SECRET; delete process.env.SESSION_SECRET;
   r = await call('/api/guests', { cookie }); d = await r.json();
-  assert.equal(r.status, 500); assert.match(d.error, /SESSION_SECRET/); assert.ok(!JSON.stringify(d).includes('at '));
+  assert.equal(r.status, 500); assert.ok(d.error); assert.doesNotMatch(JSON.stringify(d), /SESSION_SECRET|STAFF_PIN|TURSO/); assert.ok(!JSON.stringify(d).includes('at '));
   process.env.SESSION_SECRET = secret;
-  ok('missing env var -> clear 500 JSON');
+  ok('missing env var -> generic 500 JSON (variable name only in the server log)');
 
   // lockout: use a distinct fake IP; 1s delay per failure, so this takes ~10s
   const t0 = Date.now();
@@ -271,6 +294,15 @@ try {
   r = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.9' }, body: '{"pin":"2468"}' });
   assert.equal(r.status, 429); assert.ok(r.headers.get('retry-after'));
   ok('1s delay per failure; 10 failures -> 429 lockout even with right PIN');
+
+  // guesses sent all at once are counted before the PIN is compared (no race past the limit)
+  const burst = await Promise.all(Array.from({ length: 30 }, (_, i) => fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Real-IP': '198.51.100.7', 'X-Forwarded-For': `10.1.${i}.1` }, body: JSON.stringify({ pin: i === 29 ? '2468' : 'x' + i }) })));
+  const codes = burst.map((x) => x.status);
+  assert.equal(codes.filter((c) => c === 401).length, 10, `only 10 guesses evaluated: ${codes}`);
+  assert.equal(codes.filter((c) => c === 429).length, 20); assert.ok(!codes.includes(200));
+  ok('30 parallel guesses: only 10 checked, the rest 429 (spoofed X-Forwarded-For ignored when X-Real-IP is set)');
+  r = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Real-IP': '198.51.100.8' }, body: '{"pin":"2468"}' });
+  assert.equal(r.status, 200); ok('other networks can still sign in');
 
   r = await call('/'); const html = await r.text();
   assert.equal(r.status, 200); assert.ok(html.includes('name="robots" content="noindex'));

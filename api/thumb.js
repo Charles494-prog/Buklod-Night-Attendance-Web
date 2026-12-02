@@ -34,11 +34,13 @@ export default handle(async (req, res) => {
       let f;
       try { f = await fetch(String(row.photo_url)); } catch { throw new HttpError(502, 'Could not reach the picture.'); }
       if (!f.ok) throw new HttpError(404, 'Picture not available.');
+      if (Number(f.headers.get('content-length')) > 15_000_000) throw new HttpError(413, 'Picture too large to preview.');
       original = Buffer.from(await f.arrayBuffer());
+      if (original.length > 15_000_000) throw new HttpError(413, 'Picture too large to preview.');
     }
     const { default: sharp } = await import('sharp');
     try {
-      out = await sharp(original, { failOn: 'none', limitInputPixels: 100_000_000 })
+      out = await sharp(original, { failOn: 'none', limitInputPixels: 50_000_000 /* phone photos are 12–50 MP; stops huge decompression bombs */ })
         .rotate() // respect phone orientation
         .resize(SIZE, SIZE, { fit: 'cover', position: 'attention' })
         .webp({ quality: 62, effort: 4 })

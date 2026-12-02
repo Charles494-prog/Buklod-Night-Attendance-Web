@@ -6,9 +6,11 @@ export default handle(async (req, res) => {
   requireMethod(req, 'POST');
   requireAuth(req);
   const body = await readJson(req);
-  const id = parseTicket(body?.code);
+  const ticket = parseTicket(body?.code);
+  const id = ticket.id;
   await ensureSchema();
   const r = await db().execute({ sql: `SELECT ${GUEST_COLS} FROM rsvps WHERE id = ?`, args: [id] });
   if (!r.rows.length) throw new HttpError(404, 'No RSVP with that number.');
+  ticket.check(r.rows[0]);
   send(res, 200, { guest: guestJson(r.rows[0]) });
 });
