@@ -282,10 +282,12 @@ export async function withTotals(stmt, mode = 'read') {
  *  - "BN2.<id>.<sig>": sig = first 12 base64url chars of HMAC-SHA256("<id>|<created_at>", RSVP_QR_SECRET).
  *    Tied to when the RSVP was made, so if a record is removed and its number is used again,
  *    the old ticket is refused.
- *  - "BN1.<id>.<sig>" (old format, HMAC of the id only) is refused: it could match a newer couple
- *    who got the same number after a reset. Staff can still type the number printed on it.
+ *  - "BN1.<id>.<sig>" (old format, HMAC of the id only): accepted only for RSVPs made before
+ *    BN1_UNTIL (when the invitation site switched to BN2), so guests registered before then keep
+ *    working tickets, but an old ticket can never match a newer couple who got the same number.
  *  - plain RSVP number ("42", "#0042"): staff typing what is printed on the ticket.
  */
+export const BN1_UNTIL = '2026-12-02 06:25:00'; // UTC; invitation site went live with BN2 at 06:24
 const BAD_TICKET = 'This QR code is not a valid Buklod Night ticket. It may be for a removed RSVP.';
 
 export function parseTicket(code) {
@@ -297,12 +299,12 @@ export function parseTicket(code) {
     // fail closed: without the secret a QR cannot be checked, so it is not accepted at all
     const secret = env('RSVP_QR_SECRET');
     const mac = (msg) => crypto.createHmac('sha256', secret).update(msg).digest('base64url').slice(0, 12);
-    if (ver === '1') throw new HttpError(400, 'This is an old-style ticket. Type the RSVP number printed on it instead.');
+    if (ver === '1' && !safeEqual(mac(idStr), sig)) throw new HttpError(400, BAD_TICKET);
     return {
       id: Number(idStr),
       check(row) {
         const created = String(row.created_at ?? '');
-        const good = safeEqual(mac(`${idStr}|${created}`), sig);
+        const good = ver === '2' ? safeEqual(mac(`${idStr}|${created}`), sig) : created < BN1_UNTIL;
         if (!good) throw new HttpError(400, BAD_TICKET);
       },
     };

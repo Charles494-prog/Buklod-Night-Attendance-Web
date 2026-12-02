@@ -189,9 +189,16 @@ try {
     r = await call('/api/scan', { method: 'POST', cookie, body: { code: `BN2.${juan}.${sig2(juan, '2020-01-01 00:00:00')}` } });
     assert.equal(r.status, 400);
     ok('scan BN2: ticket for this RSVP accepted; ticket from an earlier RSVP with the same number refused');
+    await db().execute({ sql: "UPDATE rsvps SET created_at = '2026-12-03 10:00:00' WHERE id = ?", args: [juan] });
     r = await call('/api/scan', { method: 'POST', cookie, body: { code: `BN1.${juan}.${sig(juan)}` } });
-    assert.equal(r.status, 400); assert.match((await r.json()).error, /Type the RSVP number/);
-    ok('scan BN1 (old format, not tied to the RSVP): refused with a type-the-number hint');
+    assert.equal(r.status, 400, 'RSVP made after the switch: old-format ticket refused');
+    await db().execute({ sql: "UPDATE rsvps SET created_at = '2026-12-01 10:00:00' WHERE id = ?", args: [juan] });
+    r = await call('/api/scan', { method: 'POST', cookie, body: { code: `BN1.${juan}.${sig(juan)}` } });
+    assert.equal(r.status, 200, 'guest registered before the switch: their ticket still works');
+    r = await call('/api/scan', { method: 'POST', cookie, body: { code: `BN1.${juan}.${sig(juan + 1)}` } });
+    assert.equal(r.status, 400, 'forged old-format ticket refused');
+    await db().execute({ sql: 'UPDATE rsvps SET created_at = ? WHERE id = ?', args: [row.created_at, juan] });
+    ok('scan BN1: works for guests registered before the switch, refused for anyone newer or forged');
   }
 
   r = await call('/api/present', { method: 'POST', cookie, body: { id: juan, present: false } });
