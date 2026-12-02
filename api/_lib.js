@@ -57,6 +57,12 @@ export async function ensureSchema() {
           if (!/duplicate column/i.test(String(e?.message))) throw e;
         }
       }
+      // attending alone (same guarded ALTER as the invitation's lib/db.js): wife is empty
+      try {
+        await db().execute('ALTER TABLE rsvps ADD COLUMN solo INTEGER NOT NULL DEFAULT 0');
+      } catch (e) {
+        if (!/duplicate column/i.test(String(e?.message))) throw e;
+      }
     })().catch((e) => {
       schemaReady = undefined;
       throw e;
@@ -167,11 +173,12 @@ export function safePhoto(url, id) {
 }
 
 /** Columns every guest-returning endpoint selects, and how a row becomes JSON. */
-export const GUEST_COLS = 'id, husband, wife, present_at, photo_url, photo_received_at';
+export const GUEST_COLS = 'id, husband, wife, solo, present_at, photo_url, photo_received_at';
 export function guestJson(g) {
   const photo = safePhoto(g.photo_url, g.id);
   return {
-    id: Number(g.id), husband: g.husband, wife: g.wife, present_at: g.present_at ?? null,
+    id: Number(g.id), husband: g.husband, wife: g.wife ?? '',
+    solo: Number(g.solo) === 1 || !String(g.wife ?? '').trim(), present_at: g.present_at ?? null,
     photo_url: photo, has_photo: Boolean(photo),
     // received = staff marked it, or the couple uploaded one through the RSVP page
     photo_received: Boolean(g.photo_received_at || photo),
@@ -189,4 +196,29 @@ export async function totals() {
     "SELECT COUNT(*) AS registered, COUNT(present_at) AS present, SUM(CASE WHEN photo_received_at IS NOT NULL OR (photo_url IS NOT NULL AND photo_url <> '') THEN 1 ELSE 0 END) AS pictures FROM rsvps"
   );
   return { registered: Number(r.rows[0].registered), present: Number(r.rows[0].present), pictures: Number(r.rows[0].pictures || 0) };
+}
+
+/**
+ * Read what a scanner or staff member gave us: a signed QR token "BN1.<id>.<sig>"
+ * (sig = first 12 base64url chars of HMAC-SHA256(String(id), RSVP_QR_SECRET)),
+ * or a plain RSVP number ("42", "#0042"). Returns the id, or throws.
+ * Plain numbers are allowed: they are printed on the ticket and staff can type them anyway.
+ */
+export function parseTicket(code) {
+  if (typeof code !== 'string' || code.length > 200) throw new HttpError(400, 'Unreadable code.');
+  const s = code.trim();
+  const tok = /^BN1\.(\d{1,9})\.([A-Za-z0-9_-]{12})$/.exec(s);
+  if (tok) {
+    const secret = process.env.RSVP_QR_SECRET;
+    if (!secret) {
+      console.warn(JSON.stringify({ level: 'warn', msg: 'RSVP_QR_SECRET is not set; QR signatures are not checked' }));
+    } else {
+      const want = crypto.createHmac('sha256', secret).update(tok[1]).digest('base64url').slice(0, 12);
+      if (!safeEqual(want, tok[2])) throw new HttpError(400, 'This QR code is not a valid Buklod Night ticket.');
+    }
+    return Number(tok[1]);
+  }
+  const num = /^#?0*(\d{1,9})$/.exec(s);
+  if (num && Number(num[1]) > 0) return Number(num[1]);
+  throw new HttpError(400, 'This is not a Buklod Night ticket.');
 }

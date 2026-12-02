@@ -12,9 +12,11 @@ fs.rmSync(dbFile, { force: true });
 process.env.TURSO_DATABASE_URL = 'file:' + dbFile;
 process.env.STAFF_PIN = '2468';
 process.env.SESSION_SECRET = 'smoke-test-secret-0123456789abcdef';
+process.env.RSVP_QR_SECRET = 'smoke-qr-secret';
+import crypto from 'node:crypto';
 
 const routes = {};
-for (const name of ['login', 'logout', 'guests', 'present', 'photos', 'remove', 'picture', 'settings', 'photo']) {
+for (const name of ['login', 'logout', 'guests', 'present', 'photos', 'remove', 'picture', 'settings', 'photo', 'scan']) {
   routes['/api/' + name] = (await import(path.join(root, 'api', name + '.js'))).default;
 }
 const { db, ensureSchema } = await import(path.join(root, 'api', '_lib.js'));
@@ -75,7 +77,7 @@ try {
   ], 'write');
 
   const cols = (await db().execute('PRAGMA table_info(rsvps)')).rows.map((c) => c.name);
-  assert.deepEqual(cols, ['id', 'husband', 'wife', 'search', 'photo_url', 'created_at', 'present_at', 'consent_at', 'photo_received_at']);
+  assert.deepEqual(cols, ['id', 'husband', 'wife', 'search', 'photo_url', 'created_at', 'present_at', 'consent_at', 'photo_received_at', 'solo']);
   await db().execute('ALTER TABLE rsvps ADD COLUMN consent_at TEXT').then(() => assert.fail('expected duplicate'), (e) => assert.match(e.message, /duplicate column/i));
   ok('schema has consent_at; duplicate-column error is what ensureSchema ignores');
 
@@ -112,6 +114,29 @@ try {
   d = await r.json();
   assert.equal(r.status, 200); assert.match(d.guest.present_at, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/); assert.equal(d.totals.present, 1);
   ok('present true sets present_at');
+
+  const first = d.guest.present_at;
+  await new Promise((r2) => setTimeout(r2, 1100));
+  r = await call('/api/present', { method: 'POST', cookie, body: { id: juan, present: true } });
+  d = await r.json();
+  assert.equal(d.guest.present_at, first); assert.equal(d.totals.present, 1);
+  ok('checking in twice keeps the first time');
+
+  const sig = (id) => crypto.createHmac('sha256', 'smoke-qr-secret').update(String(id)).digest('base64url').slice(0, 12);
+  r = await call('/api/scan', { method: 'POST', cookie, body: { code: `BN1.${juan}.${sig(juan)}` } });
+  d = await r.json();
+  assert.equal(r.status, 200); assert.equal(d.guest.id, juan); assert.equal(d.guest.present_at, first); assert.equal(d.guest.solo, false);
+  r = await call('/api/scan', { method: 'POST', cookie, body: { code: '#' + String(juan).padStart(4, '0') } });
+  assert.equal(r.status, 200);
+  r = await call('/api/scan', { method: 'POST', cookie, body: { code: `BN1.${juan}.${sig(juan + 1)}` } });
+  assert.equal(r.status, 400);
+  r = await call('/api/scan', { method: 'POST', cookie, body: { code: 'https://evil.example' } });
+  assert.equal(r.status, 400);
+  r = await call('/api/scan', { method: 'POST', cookie, body: { code: '999999' } });
+  assert.equal(r.status, 404);
+  r = await call('/api/scan', { method: 'POST', body: { code: '1' } });
+  assert.equal(r.status, 401);
+  ok('scan: signed token, typed number, forged/unknown/unauthenticated rejected');
 
   r = await call('/api/present', { method: 'POST', cookie, body: { id: juan, present: false } });
   d = await r.json();

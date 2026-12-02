@@ -9,7 +9,7 @@ export default handle(async (req, res) => {
   if (typeof present !== 'boolean') throw new HttpError(400, '"present" must be true or false.');
   await ensureSchema();
   const r = await db().execute({
-    sql: `UPDATE rsvps SET present_at = ${present ? "datetime('now')" : 'NULL'} WHERE id = ?
+    sql: `UPDATE rsvps SET present_at = ${present ? "COALESCE(present_at, datetime('now'))" : 'NULL'} WHERE id = ?
           RETURNING ${GUEST_COLS}`,
     args: [id],
   });

@@ -85,7 +85,7 @@ function chip(cls, html) {
 
 function initials(g) {
   const i = (s) => (String(s).trim()[0] || '').toUpperCase();
-  return i(g.husband) + i(g.wife);
+  return i(g.husband) + (isSolo(g) ? '' : i(g.wife));
 }
 
 function renderGuest(g) {
@@ -105,9 +105,10 @@ function renderGuest(g) {
   top.append(no);
   const name = document.createElement('div');
   name.className = 'guest-name';
-  const h = document.createElement('span'); h.textContent = `Mr. ${g.husband}`;
-  const w = document.createElement('span'); w.textContent = `Mrs. ${g.wife}`;
-  name.append(h, w);
+  for (const n of nameLines(g)) {
+    const span = document.createElement('span'); span.textContent = n;
+    name.append(span);
+  }
   const chips = document.createElement('div');
   chips.className = 'chips';
   chips.append(g.present_at
@@ -122,12 +123,12 @@ function renderGuest(g) {
   actions.className = 'guest-actions';
   if (g.present_at) {
     const undo = button('Undo', 'btn btn-ghost btn-main');
-    undo.setAttribute('aria-label', `Undo check-in for Mr. ${g.husband} and Mrs. ${g.wife}`);
+    undo.setAttribute('aria-label', `Undo check-in for ${coupleName(g, ' and ')}`);
     undo.addEventListener('click', () => confirmUndo(g));
     actions.append(undo);
   } else {
     const btn = button('Check in', 'btn btn-gold btn-main');
-    btn.setAttribute('aria-label', `Check in Mr. ${g.husband} and Mrs. ${g.wife}`);
+    btn.setAttribute('aria-label', `Check in ${coupleName(g, ' and ')}`);
     btn.addEventListener('click', () => mark(g, true, btn));
     actions.append(btn);
   }
@@ -137,13 +138,13 @@ function renderGuest(g) {
   pic.innerHTML = PIC_SVG;
   const uploaded = g.has_photo && !g.photo_received_at;
   pic.title = g.photo_received ? (uploaded ? 'Picture uploaded by the couple' : 'Picture received – tap to undo') : 'Mark picture as received';
-  pic.setAttribute('aria-label', `${pic.title}: Mr. ${g.husband} and Mrs. ${g.wife}`);
+  pic.setAttribute('aria-label', `${pic.title}: ${coupleName(g, ' and ')}`);
   pic.setAttribute('aria-pressed', String(g.photo_received));
   if (uploaded) pic.disabled = true;
   pic.addEventListener('click', () => setPicture(g, g.photo_received ? 'unreceived' : 'received', pic));
   const rm = button('', 'btn btn-icon btn-remove');
   rm.innerHTML = TRASH_SVG;
-  rm.setAttribute('aria-label', `Remove the RSVP of Mr. ${g.husband} and Mrs. ${g.wife}`);
+  rm.setAttribute('aria-label', `Remove the RSVP of ${coupleName(g, ' and ')}`);
   rm.title = 'Remove record';
   rm.addEventListener('click', () => confirmRemove(g));
   row.append(pic, rm);
@@ -169,8 +170,15 @@ async function setPicture(g, action, btn) {
   }
 }
 
-function coupleName(g) {
-  return `Mr. ${g.husband} & Mrs. ${g.wife}`;
+// solo guests (attending alone) have no wife: show just their name
+function isSolo(g) {
+  return Boolean(g.solo) || !String(g.wife ?? '').trim();
+}
+function nameLines(g) {
+  return isSolo(g) ? [g.husband] : [`Mr. ${g.husband}`, `Mrs. ${g.wife}`];
+}
+function coupleName(g, joiner = ' & ') {
+  return nameLines(g).join(joiner);
 }
 const rsvpNo = (id) => '#' + String(id).padStart(4, '0');
 
@@ -222,7 +230,7 @@ async function downloadPhoto(p) {
   const a = document.createElement('a');
   const url = URL.createObjectURL(blob);
   a.href = url;
-  a.download = `${safeName(p.husband)}-${safeName(p.wife)}.${extFor(blob.type, p.photo_url)}`;
+  a.download = `${isSolo(p) ? safeName(p.husband) : `${safeName(p.husband)}-${safeName(p.wife)}`}.${extFor(blob.type, p.photo_url)}`;
   document.body.append(a);
   a.click();
   a.remove();
@@ -362,11 +370,11 @@ function ask(text, yes, no, onYes) {
 }
 
 function confirmUndo(g) {
-  ask(`Undo check-in for Mr. ${g.husband} & Mrs. ${g.wife}?`, 'Undo check-in', 'Keep present', () => mark(g, false));
+  ask(`Undo check-in for ${coupleName(g)}?`, 'Undo check-in', 'Keep present', () => mark(g, false));
 }
 
 function confirmRemove(g) {
-  ask(`Permanently remove the RSVP of Mr. ${g.husband} & Mrs. ${g.wife} (${rsvpNo(g.id)})${g.photo_url ? ' and their wedding picture' : ''}? This cannot be undone.`,
+  ask(`Permanently remove the RSVP of ${coupleName(g)} (${rsvpNo(g.id)})${g.photo_url ? ' and their wedding picture' : ''}? This cannot be undone.`,
     'Remove record', 'Cancel', () => removeRecord(g));
 }
 
@@ -502,4 +510,193 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (e instanceof AuthError) toLogin();
     else { show('boot'); $('boot').textContent = e.message; $('boot').classList.add('is-error'); }
   }
+});
+
+// ---- QR scanner: BarcodeDetector when the browser has it, else the vendored jsQR ----
+let scanStream = null;
+let scanLoop = 0;
+let scanBusy = false;
+let scanGuest = null;
+let jsqrReady = null;
+
+function loadJsQR() {
+  if (window.jsQR) return Promise.resolve();
+  jsqrReady ??= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = '/vendor/jsQR.js';
+    s.onload = resolve;
+    s.onerror = () => { jsqrReady = null; reject(new Error('Could not load the QR reader. Type the RSVP number instead.')); };
+    document.head.append(s);
+  });
+  return jsqrReady;
+}
+
+async function makeDetector() {
+  if ('BarcodeDetector' in window) {
+    try {
+      const formats = await window.BarcodeDetector.getSupportedFormats();
+      if (formats.includes('qr_code')) {
+        const d = new window.BarcodeDetector({ formats: ['qr_code'] });
+        return async (video) => (await d.detect(video))[0]?.rawValue;
+      }
+    } catch { /* fall back to jsQR */ }
+  }
+  await loadJsQR();
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  return async (video) => {
+    const w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h) return undefined;
+    const scale = Math.min(1, 640 / Math.max(w, h));
+    canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale);
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    return window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' })?.data;
+  };
+}
+
+function setScanStatus(text, isError = false) {
+  $('scan-status').textContent = text;
+  $('scan-status').classList.toggle('is-error', isError);
+}
+
+function stopCamera() {
+  cancelAnimationFrame(scanLoop);
+  scanLoop = 0;
+  if (scanStream) for (const t of scanStream.getTracks()) t.stop();
+  scanStream = null;
+  $('scan-video').srcObject = null;
+}
+
+async function startCamera() {
+  scanGuest = null;
+  $('scan-result').hidden = true;
+  $('scan-cam').hidden = false;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    $('scan-cam').hidden = true;
+    return setScanStatus('This browser cannot open the camera. Type the RSVP number below.', true);
+  }
+  setScanStatus('Starting camera…');
+  try {
+    const detect = await makeDetector();
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    if (!$('scanner').open) return stopCamera();
+    const video = $('scan-video');
+    video.srcObject = scanStream;
+    await video.play();
+    setScanStatus('Point the camera at the guest’s QR code.');
+    let last = 0;
+    const tick = async (now) => {
+      if (!scanStream) return;
+      if (!scanBusy && now - last > 200) {
+        last = now;
+        let raw;
+        try { raw = await detect(video); } catch { raw = undefined; }
+        if (raw && scanStream) { stopCamera(); lookup(raw); return; }
+      }
+      scanLoop = requestAnimationFrame(tick);
+    };
+    scanLoop = requestAnimationFrame(tick);
+  } catch (e) {
+    stopCamera();
+    $('scan-cam').hidden = true;
+    const denied = e?.name === 'NotAllowedError' || e?.name === 'SecurityError';
+    setScanStatus(denied ? 'Camera permission was blocked. Allow the camera in the browser settings, or type the RSVP number below.'
+      : e?.name === 'NotFoundError' ? 'No camera found. Type the RSVP number below.'
+      : (e?.message || 'Could not start the camera.'), true);
+  }
+}
+
+function showScanGuest(g) {
+  scanGuest = g;
+  $('scan-cam').hidden = true;
+  $('scan-result').hidden = false;
+  $('scan-no').textContent = rsvpNo(g.id);
+  $('scan-name').replaceChildren(...nameLines(g).map((n) => { const s = document.createElement('span'); s.textContent = n; return s; }));
+  const st = $('scan-state');
+  const btn = $('scan-checkin');
+  if (g.present_at) {
+    st.textContent = `Already checked in at ${fmtTime(g.present_at)}`;
+    st.classList.add('is-ok');
+    btn.hidden = true;
+  } else {
+    st.textContent = 'Not checked in yet';
+    st.classList.remove('is-ok');
+    btn.hidden = false;
+    btn.disabled = false;
+    btn.textContent = 'Check in';
+  }
+  setScanStatus('');
+  (g.present_at ? $('scan-next') : btn).focus();
+}
+
+async function lookup(code) {
+  if (scanBusy) return;
+  scanBusy = true;
+  setScanStatus('Checking ticket…');
+  try {
+    const data = await api('/api/scan', { method: 'POST', body: JSON.stringify({ code: String(code) }) });
+    if (navigator.vibrate) navigator.vibrate(60);
+    showScanGuest(data.guest);
+  } catch (e) {
+    if (e instanceof AuthError) { closeScanner(); return toLogin(); }
+    $('scan-result').hidden = true;
+    setScanStatus(e.message, true);
+    if ($('scanner').open && !scanStream && !$('scan-cam').hidden) setTimeout(() => { if ($('scanner').open && !scanGuest) startCamera(); }, 1500);
+  } finally {
+    scanBusy = false;
+  }
+}
+
+async function scanCheckIn() {
+  const g = scanGuest;
+  if (!g) return;
+  const btn = $('scan-checkin');
+  btn.disabled = true;
+  btn.textContent = 'Checking in…';
+  try {
+    const data = await api('/api/present', { method: 'POST', body: JSON.stringify({ id: g.id, present: true }) });
+    setTotals(data.totals);
+    const wasPresent = Boolean(g.present_at);
+    showScanGuest(data.guest);
+    $('scan-state').textContent = wasPresent ? $('scan-state').textContent : `Checked in at ${fmtTime(data.guest.present_at)}`;
+    const inList = guests.find((x) => x.id === g.id);
+    if (inList) { Object.assign(inList, data.guest); render(); }
+  } catch (e) {
+    if (e instanceof AuthError) { closeScanner(); return toLogin(); }
+    btn.disabled = false;
+    btn.textContent = 'Check in';
+    setScanStatus(`Could not save: ${e.message}`, true);
+  }
+}
+
+function openScanner() {
+  $('scan-code').value = '';
+  setScanStatus('');
+  $('scanner').showModal();
+  startCamera();
+}
+
+function closeScanner() {
+  stopCamera();
+  if ($('scanner').open) $('scanner').close();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  $('scan-open').addEventListener('click', openScanner);
+  $('scan-close').addEventListener('click', closeScanner);
+  $('scanner').addEventListener('close', stopCamera);
+  $('scan-next').addEventListener('click', () => { $('scan-code').value = ''; startCamera(); });
+  $('scan-checkin').addEventListener('click', scanCheckIn);
+  $('scan-manual').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const v = $('scan-code').value.trim();
+    if (!v) return setScanStatus('Type the RSVP number from the guest’s ticket.', true);
+    stopCamera();
+    lookup(v);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopCamera();
+    else if ($('scanner').open && !scanGuest && !scanBusy) startCamera();
+  });
 });

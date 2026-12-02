@@ -26,6 +26,7 @@ The page lists guests' names and wedding photos (personal data), so it is `noind
 | `TURSO_AUTH_TOKEN` | Turso token with write access |
 | `STAFF_PIN` | Shared PIN for door staff. Set it only in Vercel; it is never stored in this repo |
 | `SESSION_SECRET` | Long random string, e.g. `openssl rand -hex 32` (changing it signs everyone out) |
+| `RSVP_QR_SECRET` | Same value as in the invitation project. Verifies the signed QR on each ticket (`BN1.<id>.<sig>`). If unset, signatures are not checked (a warning is logged). |
 
 See `.env.example`. If any is missing, the API answers with a clear 500 JSON error.
 
