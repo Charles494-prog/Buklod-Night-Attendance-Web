@@ -13,6 +13,7 @@ export default handle(async (req, res) => {
   res.statusCode = 200;
   res.setHeader('Content-Type', String(r.rows[0].mime));
   res.setHeader('Content-Length', buf.length);
-  res.setHeader('Cache-Control', 'private, max-age=3600');
+  // versioned URL (?v=) from the list; an unversioned old link must always re-check
+  res.setHeader('Cache-Control', new URL(req.url, 'http://x').searchParams.get('v') ? 'private, max-age=3600' : 'private, no-cache');
   res.end(buf);
 });

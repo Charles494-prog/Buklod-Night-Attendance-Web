@@ -1,4 +1,4 @@
-import { handle, requireMethod, requireAuth, ensureSchema, db, totals, send, HttpError, GUEST_COLS, guestJson } from './_lib.js';
+import { handle, requireMethod, requireAuth, ensureSchema, send, withTotals, HttpError, GUEST_COLS, guestJson } from './_lib.js';
 
 export default handle(async (req, res) => {
   requireMethod(req, 'GET');
@@ -13,15 +13,15 @@ export default handle(async (req, res) => {
   const cols = GUEST_COLS;
   // a guest's RSVP number (e.g. "42" or "#0042") finds them directly
   const idMatch = /^#?0*(\d{1,9})$/.exec(q);
-  const r = idMatch
-    ? await db().execute({ sql: `SELECT ${cols} FROM rsvps WHERE id = ?`, args: [Number(idMatch[1])] })
+  const r = await withTotals(idMatch
+    ? { sql: `SELECT ${cols} FROM rsvps WHERE id = ?`, args: [Number(idMatch[1])] }
     : q
-    ? await db().execute({
+    ? {
         sql: `SELECT ${cols} FROM rsvps WHERE search LIKE ? ESCAPE '\\' ORDER BY husband COLLATE NOCASE LIMIT 50`,
         args: [`%${q.replace(/[\\%_]/g, (c) => '\\' + c)}%`],
-      })
-    : await db().execute(`SELECT ${cols} FROM rsvps ORDER BY id DESC LIMIT 50`);
+      }
+    : `SELECT ${cols} FROM rsvps ORDER BY id DESC LIMIT 50`);
 
   const guests = r.rows.map(guestJson);
-  send(res, 200, { guests, totals: await totals() });
+  send(res, 200, { guests, totals: r.totals, stamp: r.stamp });
 });

@@ -16,7 +16,7 @@ process.env.RSVP_QR_SECRET = 'smoke-qr-secret';
 import crypto from 'node:crypto';
 
 const routes = {};
-for (const name of ['login', 'logout', 'guests', 'present', 'photos', 'remove', 'picture', 'settings', 'photo', 'scan']) {
+for (const name of ['login', 'logout', 'guests', 'present', 'photos', 'remove', 'picture', 'settings', 'photo', 'scan', 'pulse', 'thumb']) {
   routes['/api/' + name] = (await import(path.join(root, 'api', name + '.js'))).default;
 }
 const { db, ensureSchema } = await import(path.join(root, 'api', '_lib.js'));
@@ -86,6 +86,47 @@ try {
   assert.equal(r.status, 200); assert.equal(d.guests.length, 2); assert.deepEqual(d.totals, { registered: 2, present: 0, pictures: 1 });
   ok('empty q -> recent list + totals');
 
+  assert.ok(d.stamp); let stamp = d.stamp;
+  r = await call('/api/pulse?since=' + encodeURIComponent(stamp), { cookie }); let p = await r.json();
+  assert.equal(r.status, 200); assert.deepEqual(p, { same: true });
+  r = await call('/api/pulse?since=' + encodeURIComponent(stamp));
+  assert.equal(r.status, 401);
+  await db().execute({ sql: 'UPDATE rsvps SET present_at = datetime(\'now\') WHERE id = 2' });
+  r = await call('/api/pulse?since=' + encodeURIComponent(stamp), { cookie }); p = await r.json();
+  assert.notEqual(p.stamp, stamp); assert.equal(p.totals.present, 1);
+  await db().execute({ sql: 'UPDATE rsvps SET present_at = NULL WHERE id = 2' });
+  r = await call('/api/pulse?since=' + encodeURIComponent(stamp), { cookie }); p = await r.json();
+  assert.deepEqual(p, { same: true });
+  ok('pulse: same stamp -> {same}, a check-in changes it, needs sign-in');
+
+  {
+    const { default: sharp } = await import('sharp');
+    const big = await sharp({ create: { width: 3000, height: 2000, channels: 3, background: '#c99a3e' } }).jpeg({ quality: 95 }).toBuffer();
+    await db().batch([
+      { sql: 'INSERT INTO rsvp_photos (rsvp_id, mime, data) VALUES (2, ?, ?)', args: ['image/jpeg', big] },
+      { sql: "UPDATE rsvps SET photo_url = 'db' WHERE id = 2" },
+    ], 'write');
+    r = await call('/api/guests?q=2', { cookie }); const g2 = (await r.json()).guests[0];
+    assert.match(g2.thumb_url, /^\/api\/thumb\?id=2&v=/); assert.match(g2.photo_url, /^\/api\/photo\?id=2&v=/);
+    const firstUrls = [g2.photo_url, g2.thumb_url];
+    // same RSVP number reused by a new couple (made at a different time) -> different picture URLs
+    await db().execute("UPDATE rsvps SET created_at = '2030-01-01 00:00:00' WHERE id = 2");
+    r = await call('/api/guests?q=2', { cookie }); const g3 = (await r.json()).guests[0];
+    assert.notEqual(g3.photo_url, firstUrls[0]); assert.notEqual(g3.thumb_url, firstUrls[1]);
+    ok('reused RSVP number gets new photo/thumb URLs (no stale cached picture)');
+    r = await call(g2.thumb_url); assert.equal(r.status, 401);
+    r = await call(g2.thumb_url, { cookie });
+    assert.equal(r.status, 200); assert.equal(r.headers.get('content-type'), 'image/webp');
+    const tb = Buffer.from(await r.arrayBuffer());
+    assert.ok(tb.length < 30000 && tb.length < big.length / 5, `thumb ${tb.length} vs original ${big.length}`);
+    const meta = await sharp(tb).metadata(); assert.equal(meta.width, 240);
+    assert.equal((await db().execute('SELECT COUNT(*) AS n FROM rsvp_thumbs')).rows[0].n, 1);
+    r = await call(g2.thumb_url, { cookie }); assert.equal(r.status, 200);
+    r = await call('/api/photo?id=2', { cookie }); assert.equal(Buffer.from(await r.arrayBuffer()).length, big.length);
+    await db().batch(['DELETE FROM rsvp_photos WHERE rsvp_id = 2', "UPDATE rsvps SET photo_url = NULL WHERE id = 2", 'DELETE FROM rsvp_thumbs'], 'write');
+    ok('thumb: small 240px WebP made once and stored; full photo untouched; needs sign-in');
+  }
+
   r = await call('/api/guests?q=' + encodeURIComponent('  MARIA '), { cookie });
   d = await r.json();
   assert.equal(d.guests.length, 1); assert.equal(d.guests[0].husband, 'Juan Dela Cruz'); assert.equal(d.guests[0].has_photo, true);
@@ -100,7 +141,7 @@ try {
   r = await call('/api/photos', { cookie }); d = await r.json();
   assert.equal(r.status, 200); assert.equal(d.count, 2);
   assert.deepEqual(d.photos.map((p) => p.husband), ['Jose Rizal', 'Juan Dela Cruz']);
-  assert.deepEqual(Object.keys(d.photos[0]).sort(), ['created_at', 'husband', 'id', 'photo_url', 'wife']);
+  assert.deepEqual(Object.keys(d.photos[0]).sort(), ['created_at', 'husband', 'id', 'photo_url', 'thumb_url', 'wife']);
   ok('photos lists only couples with a (Blob) photo, newest first');
   await db().execute("DELETE FROM rsvps WHERE husband IN ('Jose Rizal', 'Evil')");
 
@@ -187,12 +228,22 @@ try {
     const extra = await db().execute({ sql: "INSERT INTO rsvps (husband, wife, search) VALUES ('Del', 'Me', 'del me') RETURNING id" });
     const delId = Number(extra.rows[0].id);
     r = await call('/api/remove', { method: 'POST', cookie, body: { id: delId } });
+    assert.equal(r.status, 400);
+    r = await call('/api/remove', { method: 'POST', cookie, body: { id: delId, pin: '0000' } });
+    assert.equal(r.status, 403);
+    assert.equal((await db().execute({ sql: 'SELECT COUNT(*) AS n FROM rsvps WHERE id = ?', args: [delId] })).rows[0].n, 1);
+    ok('remove without PIN -> 400; wrong PIN -> 403 (stays signed in) and nothing deleted');
+    r = await call('/api/remove', { method: 'POST', cookie, body: { id: delId, pin: '2468' } });
     d = await r.json();
     assert.equal(r.status, 200); assert.equal(d.ok, true);
     assert.equal((await db().execute({ sql: 'SELECT COUNT(*) AS n FROM rsvps WHERE id = ?', args: [delId] })).rows[0].n, 0);
-    r = await call('/api/remove', { method: 'POST', cookie, body: { id: delId } });
+    r = await call('/api/remove', { method: 'POST', cookie, body: { id: delId, pin: '2468' } });
     assert.equal(r.status, 404);
     ok('remove deletes the row; removing again -> 404');
+    const next = Number((await db().execute("INSERT INTO rsvps (husband, wife, search) VALUES ('New', 'Couple', 'new couple') RETURNING id")).rows[0].id);
+    assert.ok(next > delId, 'removed number is not reused while others remain');
+    await db().execute({ sql: 'DELETE FROM rsvps WHERE id = ?', args: [next] });
+    ok('numbers are not reused while other RSVPs remain');
   }
 
   r = await call('/api/present', { method: 'POST', cookie, body: { id: 99999, present: true } });

@@ -24,6 +24,7 @@ export default handle(async (req, res) => {
     const r = await c.batch([
       { sql: 'DELETE FROM rsvp_photos WHERE rsvp_id = ?', args: [id] },
       { sql: "UPDATE rsvps SET photo_url = NULL WHERE id = ? AND photo_url = 'db'", args: [id] },
+      { sql: 'DELETE FROM rsvp_thumbs WHERE rsvp_id = ?', args: [id] },
     ], 'write');
     deleted = r[0].rowsAffected > 0;
   }

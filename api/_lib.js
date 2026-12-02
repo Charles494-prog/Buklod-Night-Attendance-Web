@@ -14,6 +14,8 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS rsvps_search ON rsvps(search)`,
   'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS rsvp_photos (rsvp_id INTEGER PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL)',
+  // small preview of each wedding picture (the original stays full quality); src = which original it was made from
+  'CREATE TABLE IF NOT EXISTS rsvp_thumbs (rsvp_id INTEGER PRIMARY KEY, src TEXT NOT NULL, data BLOB NOT NULL)',
 ];
 
 export const COOKIE = 'bn_staff';
@@ -48,20 +50,20 @@ export function db() {
 export async function ensureSchema() {
   if (!schemaReady) {
     schemaReady = (async () => {
-      await db().batch(SCHEMA, 'write');
-      // columns added later; "duplicate column" just means they already exist
-      for (const col of ['consent_at', 'photo_received_at']) {
+      // one round trip for the tables/indexes plus the column list, then ALTER only what is missing
+      const out = await db().batch([...SCHEMA, 'PRAGMA table_info(rsvps)'], 'write');
+      const have = new Set(out.at(-1).rows.map((c) => String(c.name)));
+      const add = [];
+      for (const col of ['consent_at', 'photo_received_at']) if (!have.has(col)) add.push(`ALTER TABLE rsvps ADD COLUMN ${col} TEXT`);
+      // attending alone (same as the invitation's lib/db.js): wife is empty
+      if (!have.has('solo')) add.push('ALTER TABLE rsvps ADD COLUMN solo INTEGER NOT NULL DEFAULT 0');
+      for (const sql of add) {
         try {
-          await db().execute(`ALTER TABLE rsvps ADD COLUMN ${col} TEXT`);
+          await db().execute(sql);
         } catch (e) {
+          // another instance may have added it at the same moment
           if (!/duplicate column/i.test(String(e?.message))) throw e;
         }
-      }
-      // attending alone (same guarded ALTER as the invitation's lib/db.js): wife is empty
-      try {
-        await db().execute('ALTER TABLE rsvps ADD COLUMN solo INTEGER NOT NULL DEFAULT 0');
-      } catch (e) {
-        if (!/duplicate column/i.test(String(e?.message))) throw e;
       }
     })().catch((e) => {
       schemaReady = undefined;
@@ -167,19 +169,29 @@ export function handle(fn) {
 
 const PHOTO_RE = /^https:\/\/[a-z0-9-]+\.public\.blob\.vercel-storage\.com\//i;
 /** Only pass through Vercel Blob https URLs (matches the CSP); anything else is treated as no photo. */
-export function safePhoto(url, id) {
-  if (url === 'db') return `/api/photo?id=${Number(id)}`; // picture stored in rsvp_photos
+export function safePhoto(url, id, created) {
+  // picture stored in rsvp_photos. ?v= = when the RSVP was made: RSVP numbers can be reused after a
+  // removal, so without it a phone would keep showing the OLD couple's cached picture for the new one.
+  if (url === 'db') return `/api/photo?id=${Number(id)}${created ? '&v=' + ver(created) : ''}`;
   return typeof url === 'string' && PHOTO_RE.test(url) ? url : null;
 }
 
 /** Columns every guest-returning endpoint selects, and how a row becomes JSON. */
-export const GUEST_COLS = 'id, husband, wife, solo, present_at, photo_url, photo_received_at';
+export const GUEST_COLS = 'id, husband, wife, solo, present_at, photo_url, photo_received_at, created_at';
+const ver = (s) => crypto.createHash('sha1').update(String(s)).digest('base64url').slice(0, 8);
+/** Lightweight preview URL; v changes when the original picture changes, so phones can cache it. */
+export function thumbUrl(photoUrl, id, created) {
+  if (!photoUrl) return null;
+  const v = ver(`${photoUrl}|${created ?? ''}`);
+  return `/api/thumb?id=${Number(id)}&v=${v}`;
+}
+
 export function guestJson(g) {
-  const photo = safePhoto(g.photo_url, g.id);
+  const photo = safePhoto(g.photo_url, g.id, g.created_at);
   return {
     id: Number(g.id), husband: g.husband, wife: g.wife ?? '',
     solo: Number(g.solo) === 1 || !String(g.wife ?? '').trim(), present_at: g.present_at ?? null,
-    photo_url: photo, has_photo: Boolean(photo),
+    photo_url: photo, thumb_url: photo && thumbUrl(g.photo_url, g.id, g.created_at), has_photo: Boolean(photo),
     // received = staff marked it, or the couple uploaded one through the RSVP page
     photo_received: Boolean(g.photo_received_at || photo),
     photo_received_at: g.photo_received_at ?? null,
@@ -191,11 +203,33 @@ export async function getSetting(key, fallback) {
   return r.rows.length ? JSON.parse(String(r.rows[0].value)) : fallback;
 }
 
+/**
+ * Counts for the header plus a cheap "stamp" that changes whenever any guest is added,
+ * removed, checked in/out or gets a picture mark. Staff phones poll the stamp
+ * (/api/pulse) and only reload the list when it moved, so updates feel live without
+ * pushing whole lists around. One aggregate over a small table.
+ */
+export const TOTALS_SQL = `SELECT COUNT(*) AS registered, COUNT(present_at) AS present,
+  SUM(CASE WHEN photo_received_at IS NOT NULL OR (photo_url IS NOT NULL AND photo_url <> '') THEN 1 ELSE 0 END) AS pictures,
+  COALESCE(MAX(id), 0) AS maxid, COALESCE(SUM(id), 0) AS idsum,
+  COALESCE(SUM(CASE WHEN present_at IS NOT NULL THEN id * 7 + length(present_at) END), 0) AS psum,
+  COALESCE(SUM(CASE WHEN photo_received_at IS NOT NULL OR (photo_url IS NOT NULL AND photo_url <> '') THEN id END), 0) AS picsum
+  FROM rsvps`;
+
+export function totalsFrom(row) {
+  const t = { registered: Number(row.registered), present: Number(row.present), pictures: Number(row.pictures || 0) };
+  const stamp = [row.registered, row.present, row.pictures || 0, row.maxid, row.idsum, row.psum, row.picsum].join('.');
+  return { totals: t, stamp };
+}
+
 export async function totals() {
-  const r = await db().execute(
-    "SELECT COUNT(*) AS registered, COUNT(present_at) AS present, SUM(CASE WHEN photo_received_at IS NOT NULL OR (photo_url IS NOT NULL AND photo_url <> '') THEN 1 ELSE 0 END) AS pictures FROM rsvps"
-  );
-  return { registered: Number(r.rows[0].registered), present: Number(r.rows[0].present), pictures: Number(r.rows[0].pictures || 0) };
+  return totalsFrom((await db().execute(TOTALS_SQL)).rows[0]).totals;
+}
+
+/** Run a statement and the totals query in ONE round trip to the database. */
+export async function withTotals(stmt, mode = 'read') {
+  const [r, t] = await db().batch([stmt, TOTALS_SQL], mode);
+  return { rows: r.rows, ...totalsFrom(t.rows[0]) };
 }
 
 /**

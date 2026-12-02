@@ -1,6 +1,8 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
+// fonts load in the background (media=print trick) so they never block the first paint
+{ const f = $('fonts'); if (f) f.media = 'all'; }
 const timeFmt = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Manila' });
 const CHECK_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m7.5 12.5 3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
@@ -8,6 +10,8 @@ let guests = [];
 let searchSeq = 0;
 let debounce;
 let refreshTimer;
+let stamp = '';      // last change-stamp seen from the server (see /api/pulse)
+let busy = 0;        // check-ins/undos in flight: don't swap the list under the user's thumb
 
 function show(section) {
   for (const id of ['boot', 'login', 'app']) $(id).hidden = id !== section;
@@ -34,7 +38,8 @@ async function api(path, opts = {}) {
 }
 
 function toLogin() {
-  clearInterval(refreshTimer);
+  clearTimeout(refreshTimer);
+  stamp = '';
   guests = [];
   $('list').replaceChildren();
   show('login');
@@ -48,7 +53,8 @@ function fmtTime(sqlUtc) {
   return isNaN(d) ? '' : timeFmt.format(d);
 }
 
-function setTotals(t) {
+function setTotals(t, newStamp) {
+  if (newStamp) stamp = newStamp;
   if (!t) return;
   $('present-count').textContent = t.present;
   $('registered-count').textContent = t.registered;
@@ -192,8 +198,11 @@ function thumb(g) {
   img.decoding = 'async';
   img.referrerPolicy = 'no-referrer';
   img.alt = '';
-  img.src = g.photo_url;
-  img.addEventListener('error', () => { b.hidden = true; });
+  // small preview only; the full-quality picture loads when tapped
+  img.src = g.thumb_url || g.photo_url;
+  img.width = 56; img.height = 56;
+  // no preview possible (e.g. HEIC): show a picture icon, tapping still opens the full photo
+  img.addEventListener('error', () => { img.remove(); b.classList.add('thumb-icon'); b.innerHTML = PIC_SVG; });
   b.append(img);
   b.addEventListener('click', () => openViewer(g));
   return b;
@@ -374,22 +383,44 @@ function confirmUndo(g) {
 }
 
 function confirmRemove(g) {
-  ask(`Permanently remove the RSVP of ${coupleName(g)} (${rsvpNo(g.id)})${g.photo_url ? ' and their wedding picture' : ''}? This cannot be undone.`,
-    'Remove record', 'Cancel', () => removeRecord(g));
+  delTarget = g;
+  $('del-text').textContent = `Permanently remove the RSVP of ${coupleName(g)} (${rsvpNo(g.id)})${g.photo_url ? ' and their wedding picture' : ''}? This cannot be undone.`;
+  $('del-pin').value = '';
+  $('del-error').hidden = true;
+  $('del-yes').disabled = false;
+  $('del-yes').textContent = 'Remove record';
+  $('del').showModal();
+  $('del-pin').focus();
 }
 
-async function removeRecord(g) {
-  setStatus('Removing…');
+let delTarget = null;
+async function removeRecord(ev) {
+  ev.preventDefault();
+  const g = delTarget;
+  const pin = $('del-pin').value;
+  const err = $('del-error');
+  if (!g) return;
+  if (!pin) { err.textContent = 'Enter the staff PIN.'; err.hidden = false; return $('del-pin').focus(); }
+  err.hidden = true;
+  $('del-yes').disabled = true;
+  $('del-yes').textContent = 'Removing…';
   try {
-    const data = await api('/api/remove', { method: 'POST', body: JSON.stringify({ id: g.id }) });
+    const data = await api('/api/remove', { method: 'POST', body: JSON.stringify({ id: g.id, pin }) });
+    $('del').close();
     setTotals(data.totals);
     setStatus(data.hadPhoto && !data.photoRemoved
       ? 'Record removed. The old picture link could not be deleted automatically.'
       : 'Record removed.');
     search();
   } catch (e) {
-    if (e instanceof AuthError) return toLogin();
-    setStatus(`Could not remove: ${e.message}`, true);
+    if (e instanceof AuthError) { $('del').close(); return toLogin(); }
+    err.textContent = e.message;
+    err.hidden = false;
+    $('del-pin').select();
+  } finally {
+    $('del-pin').value = $('del').open ? $('del-pin').value : '';
+    $('del-yes').disabled = false;
+    $('del-yes').textContent = 'Remove record';
   }
 }
 
@@ -401,10 +432,11 @@ async function mark(g, present, btn) {
   setTotals(t);
   if (btn) btn.disabled = true;
   render();
+  busy++;
   try {
     const data = await api('/api/present', { method: 'POST', body: JSON.stringify({ id: g.id, present }) });
     Object.assign(g, data.guest);
-    setTotals(data.totals);
+    setTotals(data.totals, data.stamp);
     setStatus('');
     render();
   } catch (e) {
@@ -413,19 +445,22 @@ async function mark(g, present, btn) {
     refreshTotals();
     if (e instanceof AuthError) return toLogin();
     setStatus(`Could not save: ${e.message}`, true);
-  }
+  } finally { busy--; }
 }
 
-async function search() {
+async function search(quiet = false) {
   const seq = ++searchSeq;
   const q = $('q').value.trim();
-  setStatus('Searching…');
+  if (!quiet) setStatus('Searching…');
   try {
     const data = await api('/api/guests?q=' + encodeURIComponent(q));
     if (seq !== searchSeq) return;
+    setTotals(data.totals, data.stamp);
+    // background refresh: skip the redraw when nothing on screen changed (keeps focus and scroll)
+    const same = quiet && JSON.stringify(data.guests) === JSON.stringify(guests);
     guests = data.guests;
-    setTotals(data.totals);
-    render();
+    if (!same) render();
+    if (quiet) return;
     if (!guests.length) setStatus(q ? "No couple found. Check the spelling or try the wife's name." : 'No couples have registered yet.');
     else setStatus(q ? '' : 'Most recent registrations');
   } catch (e) {
@@ -436,19 +471,43 @@ async function search() {
 }
 
 async function refreshTotals() {
-  try {
-    const data = await api('/api/guests?q=' + encodeURIComponent($('q').value.trim()));
-    setTotals(data.totals);
-  } catch (e) {
-    if (e instanceof AuthError) toLogin();
+  await pulse(true);
+}
+
+// ---- "feels live": ask a tiny endpoint every few seconds whether anything changed ----
+// Answer is {same:true} (a few bytes) almost every time; the list reloads only when the stamp moved,
+// e.g. another secretary checked someone in or a new couple registered.
+const PULSE_MS = 4000;
+let pulseFails = 0;
+async function pulse(force = false) {
+  clearTimeout(refreshTimer);
+  if ($('app').hidden) return;
+  if (!document.hidden || force) {
+    try {
+      const data = await api('/api/pulse?since=' + encodeURIComponent(force ? '' : stamp));
+      pulseFails = 0;
+      if (!data.same) {
+        setTotals(data.totals, data.stamp);
+        // don't redraw while someone is typing a search or a check-in is saving
+        if (!busy && !debounce && !$('view-checkin').hidden) search(true);
+      }
+    } catch (e) {
+      if (e instanceof AuthError) return toLogin();
+      pulseFails++;
+    }
   }
+  // back off gently when offline or the server is struggling (4s → up to 30s)
+  refreshTimer = setTimeout(pulse, Math.min(30000, PULSE_MS * 2 ** Math.min(pulseFails, 3)));
 }
 
 function startApp() {
   show('app');
   showTab('checkin');
-  clearInterval(refreshTimer);
-  refreshTimer = setInterval(() => { if (!document.hidden) refreshTotals(); }, 20000);
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(pulse, PULSE_MS);
+  // iPhone Safari has no built-in QR reader: fetch the fallback while the phone is idle,
+  // so the scanner opens instantly later
+  if (!('BarcodeDetector' in window)) (window.requestIdleCallback || setTimeout)(() => { try { if (window.Worker) { scanWorker ??= new Worker('/scan-worker.js'); } else loadJsQR().catch(() => {}); } catch { /* ignore */ } }, { timeout: 3000 });
   search();
   $('q').focus();
 }
@@ -489,12 +548,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     render();
   });
   $('download-all').addEventListener('click', downloadAll);
+  $('del-form').addEventListener('submit', removeRecord);
+  $('del-no').addEventListener('click', () => $('del').close());
+  $('del').addEventListener('close', () => { $('del-pin').value = ''; delTarget = null; });
   $('viewer').addEventListener('close', () => { $('viewer-img').removeAttribute('src'); });
 
   $('q').addEventListener('input', () => {
     clearTimeout(debounce);
-    debounce = setTimeout(search, 250);
+    debounce = setTimeout(() => { debounce = 0; search(); }, 250);
   });
+  // coming back to the tab or regaining signal: catch up right away
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pulse(); });
+  window.addEventListener('online', () => { pulseFails = 0; pulse(); });
 
   $('logout').addEventListener('click', async () => {
     try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ }
@@ -502,9 +567,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   try {
-    const data = await api('/api/guests?q=');
-    guests = data.guests;
-    show('app');
+    // already signed in: startApp() loads the list (one request instead of two)
+    await api('/api/pulse?since=');
     startApp();
   } catch (e) {
     if (e instanceof AuthError) toLogin();
@@ -531,6 +595,12 @@ function loadJsQR() {
   return jsqrReady;
 }
 
+let detectorP = null;
+function getDetector() {
+  detectorP ??= makeDetector().catch((e) => { detectorP = null; throw e; });
+  return detectorP;
+}
+
 async function makeDetector() {
   if ('BarcodeDetector' in window) {
     try {
@@ -541,18 +611,49 @@ async function makeDetector() {
       }
     } catch { /* fall back to jsQR */ }
   }
+  // no built-in reader (iPhone Safari): decode in a background worker with the vendored jsQR
+  if (window.Worker) {
+    try { return workerDetector(); } catch { /* fall through to main-thread jsQR */ }
+  }
   await loadJsQR();
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let n = 0;
   return async (video) => {
-    const w = video.videoWidth, h = video.videoHeight;
-    if (!w || !h) return undefined;
-    const scale = Math.min(1, 640 / Math.max(w, h));
-    canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale);
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    return window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' })?.data;
+    const img = grabFrame(video, canvas, ctx, n++);
+    return img && window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' })?.data;
   };
+}
+
+// Alternate what we read each frame: the centre square at good detail (ticket held in the frame),
+// then the whole picture (ticket held off-centre or far away). Small enough to decode in ~20–40 ms.
+function grabFrame(video, canvas, ctx, n) {
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) return null;
+  let sx = 0, sy = 0, sw = w, sh = h, max = 720;
+  if (n % 2 === 0) { const side = Math.round(Math.min(w, h) * 0.8); sx = (w - side) / 2; sy = (h - side) / 2; sw = sh = side; max = 600; }
+  const scale = Math.min(1, max / Math.max(sw, sh));
+  canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
+}
+
+let scanWorker = null;
+function workerDetector() {
+  scanWorker ??= new Worker('/scan-worker.js');
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let n = 0, seq = 0;
+  return (video) => new Promise((resolve) => {
+    const img = grabFrame(video, canvas, ctx, n);
+    if (!img) return resolve(undefined);
+    const id = ++seq;
+    const done = (e) => { if (e.data.id !== id) return; scanWorker.removeEventListener('message', done); clearTimeout(t); resolve(e.data.text); };
+    const t = setTimeout(() => { scanWorker.removeEventListener('message', done); resolve(undefined); }, 1500);
+    scanWorker.addEventListener('message', done);
+    // every 4th frame also tries light-on-dark codes (phone screens in dark mode)
+    scanWorker.postMessage({ id, buf: img.data.buffer, w: img.width, h: img.height, invert: n++ % 4 === 3 }, [img.data.buffer]);
+  });
 }
 
 function setScanStatus(text, isError = false) {
@@ -560,43 +661,133 @@ function setScanStatus(text, isError = false) {
   $('scan-status').classList.toggle('is-error', isError);
 }
 
+// stop looking for codes but keep the camera running, so "Scan next" is instant
+function pauseScan() {
+  cancelAnimationFrame(scanLoop);
+  scanLoop = 0;
+  $('scan-video').pause();
+}
+
+let lastCode = '';
+let lastAt = 0;
+let nextTimer = 0;
+function runScan(detect) {
+  const video = $('scan-video');
+  let last = 0;
+  const every = scanWorker ? 60 : 'BarcodeDetector' in window ? 100 : 180; // worker: next frame as soon as the last is decoded
+  const tick = async (now) => {
+    if (!scanStream || !scanLoop) return;
+    if (!scanBusy && now - last > every) {
+      last = now;
+      let raw;
+      try { raw = await detect(video); } catch { raw = undefined; }
+      if (!scanLoop) return;
+      // the ticket just handled is often still in view: ignore it for a few seconds
+      if (raw && !(raw === lastCode && now - lastAt < 4000)) {
+        lastCode = raw; lastAt = now;
+        pauseScan();
+        lookup(raw);
+        return;
+      }
+    }
+    scanLoop = requestAnimationFrame(tick);
+  };
+  scanLoop = requestAnimationFrame(tick);
+}
+
 function stopCamera() {
+  clearTimeout(nextTimer);
   cancelAnimationFrame(scanLoop);
   scanLoop = 0;
   if (scanStream) for (const t of scanStream.getTracks()) t.stop();
   scanStream = null;
   $('scan-video').srcObject = null;
+  torchOn = false;
+  $('scan-torch').hidden = true;
+  $('scan-switch').hidden = true;
+}
+
+// camera extras: torch (where the phone supports it) and front/back switching
+let torchOn = false;
+let camIndex = -1; // -1 = let the browser pick the back camera
+let camIds = [];
+
+function updateTorchBtn() {
+  $('scan-torch').setAttribute('aria-pressed', String(torchOn));
+  $('scan-torch-lbl').textContent = torchOn ? 'Light off' : 'Light on';
+}
+
+async function setupCamTools() {
+  const track = scanStream?.getVideoTracks()[0];
+  if (!track) return;
+  const caps = track.getCapabilities?.() || {};
+  $('scan-torch').hidden = !caps.torch;
+  updateTorchBtn();
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    camIds = devs.filter((d) => d.kind === 'videoinput').map((d) => d.deviceId).filter(Boolean);
+  } catch { camIds = []; }
+  if (scanStream) $('scan-switch').hidden = camIds.length < 2;
+}
+
+async function toggleTorch() {
+  const track = scanStream?.getVideoTracks()[0];
+  if (!track) return;
+  try {
+    await track.applyConstraints({ advanced: [{ torch: !torchOn }] });
+    torchOn = !torchOn;
+    updateTorchBtn();
+  } catch { $('scan-torch').hidden = true; }
+}
+
+function switchCamera() {
+  if (camIds.length < 2) return;
+  const cur = scanStream?.getVideoTracks()[0]?.getSettings?.().deviceId;
+  const at = Math.max(camIds.indexOf(cur), camIndex);
+  camIndex = (at + 1) % camIds.length;
+  stopCamera();
+  startCamera();
 }
 
 async function startCamera() {
+  clearTimeout(nextTimer);
   scanGuest = null;
   $('scan-result').hidden = true;
+  $('scan-result').classList.remove('is-ok', 'is-dup');
   $('scan-cam').hidden = false;
+  // camera already open: just resume (no permission prompt, no warm-up)
+  if (scanStream && scanStream.getVideoTracks()[0]?.readyState === 'live') {
+    try { await $('scan-video').play(); } catch { /* keeps showing last frame */ }
+    setScanStatus('Point the camera at the guest’s QR code.');
+    return runScan(await getDetector());
+  }
   if (!navigator.mediaDevices?.getUserMedia) {
     $('scan-cam').hidden = true;
     return setScanStatus('This browser cannot open the camera. Type the RSVP number below.', true);
   }
   setScanStatus('Starting camera…');
   try {
-    const detect = await makeDetector();
-    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    const detect = await getDetector();
+    const video0 = camIndex >= 0 && camIds[camIndex]
+      ? { deviceId: { exact: camIds[camIndex] } }
+      : { facingMode: 'environment' };
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { ...video0, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }, audio: false });
+    // sharp focus on a ticket held close: continuous autofocus where the phone allows it
+    try {
+      const track = scanStream.getVideoTracks()[0];
+      const caps = track.getCapabilities?.() || {};
+      const adv = {};
+      if (caps.focusMode?.includes('continuous')) adv.focusMode = 'continuous';
+      if (caps.exposureMode?.includes('continuous')) adv.exposureMode = 'continuous';
+      if (Object.keys(adv).length) await track.applyConstraints({ advanced: [adv] });
+    } catch { /* not supported: browser default */ }
     if (!$('scanner').open) return stopCamera();
     const video = $('scan-video');
     video.srcObject = scanStream;
     await video.play();
+    setupCamTools();
     setScanStatus('Point the camera at the guest’s QR code.');
-    let last = 0;
-    const tick = async (now) => {
-      if (!scanStream) return;
-      if (!scanBusy && now - last > 200) {
-        last = now;
-        let raw;
-        try { raw = await detect(video); } catch { raw = undefined; }
-        if (raw && scanStream) { stopCamera(); lookup(raw); return; }
-      }
-      scanLoop = requestAnimationFrame(tick);
-    };
-    scanLoop = requestAnimationFrame(tick);
+    runScan(detect);
   } catch (e) {
     stopCamera();
     $('scan-cam').hidden = true;
@@ -615,6 +806,8 @@ function showScanGuest(g) {
   $('scan-name').replaceChildren(...nameLines(g).map((n) => { const s = document.createElement('span'); s.textContent = n; return s; }));
   const st = $('scan-state');
   const btn = $('scan-checkin');
+  $('scan-result').classList.toggle('is-dup', Boolean(g.present_at));
+  $('scan-result').classList.remove('is-ok');
   if (g.present_at) {
     st.textContent = `Already checked in at ${fmtTime(g.present_at)}`;
     st.classList.add('is-ok');
@@ -642,7 +835,9 @@ async function lookup(code) {
     if (e instanceof AuthError) { closeScanner(); return toLogin(); }
     $('scan-result').hidden = true;
     setScanStatus(e.message, true);
-    if ($('scanner').open && !scanStream && !$('scan-cam').hidden) setTimeout(() => { if ($('scanner').open && !scanGuest) startCamera(); }, 1500);
+    if (navigator.vibrate) navigator.vibrate([40, 60, 40]);
+    // bad/unknown ticket: keep the camera up and resume looking after a moment
+    if ($('scanner').open && scanStream) nextTimer = setTimeout(() => { if ($('scanner').open && !scanGuest) startCamera(); }, 1500);
   } finally {
     scanBusy = false;
   }
@@ -656,12 +851,19 @@ async function scanCheckIn() {
   btn.textContent = 'Checking in…';
   try {
     const data = await api('/api/present', { method: 'POST', body: JSON.stringify({ id: g.id, present: true }) });
-    setTotals(data.totals);
-    const wasPresent = Boolean(g.present_at);
+    setTotals(data.totals, data.stamp);
     showScanGuest(data.guest);
-    $('scan-state').textContent = wasPresent ? $('scan-state').textContent : `Checked in at ${fmtTime(data.guest.present_at)}`;
+    $('scan-result').classList.remove('is-dup');
+    $('scan-result').classList.add('is-ok');
+    $('scan-state').textContent = `Checked in at ${fmtTime(data.guest.present_at)} — welcome!`;
+    if (navigator.vibrate) navigator.vibrate(120);
     const inList = guests.find((x) => x.id === g.id);
     if (inList) { Object.assign(inList, data.guest); render(); }
+    // back to the camera by itself for the next couple in line
+    if (scanStream) {
+      setScanStatus('Next scan in a moment…');
+      nextTimer = setTimeout(() => { if ($('scanner').open && scanGuest?.id === g.id) startCamera(); }, 2500);
+    }
   } catch (e) {
     if (e instanceof AuthError) { closeScanner(); return toLogin(); }
     btn.disabled = false;
@@ -688,11 +890,14 @@ document.addEventListener('DOMContentLoaded', () => {
   $('scanner').addEventListener('close', stopCamera);
   $('scan-next').addEventListener('click', () => { $('scan-code').value = ''; startCamera(); });
   $('scan-checkin').addEventListener('click', scanCheckIn);
+  $('scan-torch').addEventListener('click', toggleTorch);
+  $('scan-switch').addEventListener('click', switchCamera);
   $('scan-manual').addEventListener('submit', (ev) => {
     ev.preventDefault();
     const v = $('scan-code').value.trim();
     if (!v) return setScanStatus('Type the RSVP number from the guest’s ticket.', true);
-    stopCamera();
+    pauseScan();
+    $('scan-code').blur();
     lookup(v);
   });
   document.addEventListener('visibilitychange', () => {
