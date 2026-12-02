@@ -17,6 +17,9 @@ export default handle(async (req, res) => {
     try { const { del } = await import('@vercel/blob'); await del(String(url)); photoRemoved = true; }
     catch (e) { console.error(JSON.stringify({ at: 'api/remove', error: 'photo delete failed', message: e.message })); }
   }
+  // when the list is empty again (e.g. after test entries), numbering restarts at #0001
+  const left = await db().execute('SELECT COUNT(*) AS n FROM rsvps');
+  if (Number(left.rows[0].n) === 0) await db().execute("DELETE FROM sqlite_sequence WHERE name = 'rsvps'");
   console.log(JSON.stringify({ at: 'api/remove', id, photoRemoved })); // audit trail in Vercel logs
   send(res, 200, { ok: true, photoRemoved, hadPhoto: Boolean(url), totals: await totals() });
 });
